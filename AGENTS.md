@@ -1,0 +1,33 @@
+# Contributing to rlm.blood
+
+This repository contains a Blood library for stateful RLM sessions and a
+native kernel for Linux x86-64. Read the protocol examples in README.md
+before changing message formats.
+
+## Code layout
+
+- `rlm/src/` owns session state, request validation, framing and host messages.
+  Keep this package independent of the JIT so its tests run with a test engine.
+- `kernel/src/` implements the engine with jit-blood. Keep executable memory,
+  native calls and resource cleanup here.
+- `scripts/prepare.sh` builds a local workspace from a reviewed JIT checkout.
+  Change the adapter here and contribute compiler changes upstream. Avoid
+  editing generated files under `vendor/`.
+
+## Development
+
+Enter `nix develop` or install the Blood version pinned in `flake.nix` and
+Clang. See `.agents/skills/blood/SKILL.md` for language references.
+Run `just test` while iterating and `just check` before submitting a patch.
+For native changes, prepare the workspace and run `just build` as well.
+
+## Invariants
+
+- Keep protocol output on stdout and diagnostics on stderr. Each accepted
+  request with an ID ends with exactly one matching `done` event.
+- Check limits before allocating or executing. A failed cell must leave
+  previously saved values intact. Charge every chunk to the same budget.
+- Never grant cells direct access to files, processes, network or credentials.
+  Run untrusted code in an isolated offline guest.
+- Add a regression test for each new failure path. Update the README and
+  examples when the public API or protocol changes.

@@ -1,0 +1,207 @@
+namespace rlm
+
+priv struct Pending {
+    id: str
+    token: str
+}
+
+priv struct Kernel {
+    session: Session
+    pending: Option<Pending> = .None
+    calls: u64 = 0
+}
+
+priv fn quote(text: str) -> str { std.json.encode(text) }
+
+priv fn done(id: str, status: str) -> str {
+    "{\"event\":\"done\",\"id\":${quote(id)},\"status\":\"$status\"}\n"
+}
+
+priv fn result(id: str, text: str) -> str {
+    "{\"event\":\"result\",\"id\":${quote(id)},\"text\":${quote(text)}}\n${done(id, "ok")}"
+}
+
+priv fn error_event(id: Option<str>, kind: str, message: str) -> str {
+    let key = if id is .Some(value) { quote(value) } else { "null" }
+    let tail = if id is .Some(value) { done(value, "error") } else { "" }
+    "{\"event\":\"error\",\"id\":$key,\"ename\":${quote(kind)},\"evalue\":${quote(message)},\"traceback\":[]}\n$tail"
+}
+
+priv fn malformed() -> str {
+    error_event(.None, "ProtocolError", "expected one JSON object with a request type and valid ID")
+}
+
+priv fn fields(request: std.json.Cursor, allowed: Vec<str>) fails { Error, std.json.Bad } {
+    let cursor = request
+    let seen: Vec<str> = []
+    loop {
+        let .Some(field) = cursor.next_field()? else { break }
+        let name = std.text.from_utf8_slice(field.key_raw) ?? fail invalid("invalid field")
+        if seen.contains(name) || !allowed.contains(name) { fail invalid("unknown or duplicate field") }
+        seen.push(move name)
+    }
+}
+
+priv fn Kernel.cell(mut k: Kernel, request: std.json.Cursor) -> u64 needs { Engine } fails { Error, std.json.Bad } {
+    fields(request, ["type", "id", "code", "args", "save", "fuel", "chunk"])?
+    let args: Vec<u64> = []
+    if request.get_field("args")? is .Some(items) {
+        let cursor = items
+        loop {
+            let .Some(item) = cursor.next_elem()? else { break }
+            if args.len() == 64 { fail invalid("too many arguments") }
+            args.push(k.session.resolve(item)?)
+        }
+    }
+    let cell = Cell {
+        code: request.field("code")?.as_str()?
+        args: move args
+        fuel: request.u64_or("fuel", MAX_FUEL)?
+        chunk: request.u64_or("chunk", 0)?
+    }
+    k.session.execute(cell, request.opt_str("save")?)?
+}
+
+priv fn Kernel.range(k: Kernel, request: std.json.Cursor) -> str fails { Error, std.json.Bad } {
+    let start = k.session.resolve(request.field("start")?)?
+    let end = k.session.resolve(request.field("end")?)?
+    k.session.excerpt(start, end)?
+}
+
+priv fn Kernel.forward(mut k: Kernel, id: str, data: str) -> str fails { Error } {
+    if k.calls >= 64 { fail invalid("host request limit reached") }
+    k.calls += 1
+    let token = "host-${k.calls}"
+    k.pending = .Some(Pending { id: id.clone(), token: token.clone() })
+    "{\"event\":\"host_request\",\"id\":\"$token\",\"data\":$data}\n"
+}
+
+priv fn Kernel.handle(mut k: Kernel, id: str, op: str, request: std.json.Cursor) -> str needs { Engine } fails { Error, std.json.Bad } {
+    if k.pending.is_some() { fail invalid("waiting for host_reply") }
+    if op == "execute" {
+        let value = k.cell(request)?
+        return result(id, "$value")
+    }
+    if op == "context" {
+        fields(request, ["type", "id", "text", "append"])?
+        let length = k.session.put(request.field("text")?.as_str()?, request.bool_or("append", false)?)?
+        return result(id, "$length")
+    }
+    if op == "slice" {
+        fields(request, ["type", "id", "start", "end"])?
+        return result(id, k.range(request)?)
+    }
+    if op == "list_names" {
+        fields(request, ["type", "id"])?
+        return "{\"event\":\"done\",\"id\":${quote(id)},\"status\":\"ok\",\"names\":${std.json.encode(k.session.names())}}\n"
+    }
+    if op == "spawn" {
+        fields(request, ["type", "id", "name", "question", "start", "end"])?
+        let name = request.field("name")?.as_str()?
+        let question = request.field("question")?.as_str()?
+        if name.is_empty() || name.len() > 64 || question.is_empty() || question.len() > 2048 {
+            fail invalid("expected name and question within limits")
+        }
+        let prompt = "$question\n\n${k.range(request)?}"
+        return k.forward(id, "{\"type\":\"rlm.run\",\"prompt\":${quote(prompt)},\"kwargs\":{\"name\":${quote(name)}}}")?
+    }
+    if op == "collect" {
+        fields(request, ["type", "id", "target"])?
+        let target = request.field("target")?.as_str()?
+        if target.is_empty() || target.len() > 128 { fail invalid("invalid target") }
+        return k.forward(id, "{\"type\":\"rlm.collect\",\"targets\":[${quote(target)}],\"timeout_ms\":0}")?
+    }
+    fail invalid("unsupported request")
+}
+
+priv fn Kernel.reply(mut k: Kernel, token: str, request: std.json.Cursor) -> str fails { std.json.Bad } {
+    let .Some(pending) = k.pending else { return "" }
+    if token != pending.token { return "" }
+    let data = request.field("data")?
+    let status = data.field("status")?.as_str()?
+    let message = if status == "ok" {
+        let raw = data.field("result")?.raw()?
+        if raw.len() > 65_536 {
+            error_event(.Some(pending.id.clone()), "HostError", "reply exceeds 64 KiB")
+        } else {
+            result(pending.id, std.text.from_utf8_slice(raw) ?? return malformed())
+        }
+    } else {
+        error_event(.Some(pending.id.clone()), "HostError", "host rejected the request")
+    }
+    k.pending = .None
+    message
+}
+
+priv fn Kernel.cancel(mut k: Kernel, id: str) -> str {
+    let .Some(pending) = k.pending else { return "" }
+    if !id.is_empty() && id != pending.id { return "" }
+    let cancelled = pending.id.clone()
+    k.pending = .None
+    error_event(.Some(move cancelled), "Interrupted", "host wait cancelled")
+}
+
+/// None terminates the stream. An empty string acknowledges a one-way message.
+priv fn Kernel.dispatch(mut k: Kernel, bytes: [u8]) -> Option<str> needs { Engine } fails { std.json.Bad } {
+    std.bytes.validate_utf8(bytes) catch { std.Malformed { .. } => return .Some(malformed()) }
+    let input = std.json.Cursor.new(bytes)
+    let .Some(request) = input.next_doc()? else { return .Some(malformed()) }
+    if !input.at_end() { return .Some(malformed()) }
+    let op = request.field("type")?.as_str()?
+    if op == "shutdown" {
+        fields(request, ["type", "id"]) catch { Error { .. } => return .Some(malformed()), _ => ? }
+        return .None
+    }
+    let id = request.str_or("id", "")?
+    if op == "interrupt" {
+        fields(request, ["type", "id"]) catch { Error { .. } => return .Some(malformed()), _ => ? }
+        return .Some(k.cancel(id))
+    }
+    if id.is_empty() || id.len() > 128 { return .Some(malformed()) }
+    if op == "host_reply" {
+        fields(request, ["type", "id", "data"]) catch { Error { .. } => return .Some(malformed()), _ => ? }
+        return .Some(k.reply(id, request)?)
+    }
+    let output = k.handle(id, op, request) catch {
+        std.json.Bad { .. } => error_event(.Some(id.clone()), "ProtocolError", "missing or invalid field")
+        Error { kind, message } => error_event(.Some(id.clone()), kind, message)
+    }
+    .Some(move output)
+}
+
+priv fn Kernel.line(mut k: Kernel, bytes: [u8], oversized: bool) -> bool needs { Engine, std.sys.Stdio } fails { std.sys.IoError } {
+    if oversized {
+        std.sys.Stdio.write_out(error_event(.None, "ProtocolError", "frame exceeds 1 MiB"))?
+        return true
+    }
+    let response = k.dispatch(bytes) ?? .Some(malformed())
+    let .Some(text) = response else { return false }
+    if !text.is_empty() { std.sys.Stdio.write_out(text)? }
+    true
+}
+
+pub fn serve() needs { Engine, std.sys.Stdio } fails { std.sys.IoError } {
+    let kernel = Kernel { session: Session.new() }
+    std.sys.Stdio.write_out("{\"event\":\"ready\",\"protocol\":3,\"language\":\"blood\"}\n")?
+    let frame = std.bytes.Bytes.new()
+    let chunk = std.bytes.Bytes.new()
+    let oversized = false
+    let running = true
+    while running {
+        chunk.clear()
+        if std.sys.Stdio.read_in(mut chunk)? == 0 { break }
+        for byte in chunk.view_of() {
+            if byte == '\n' {
+                running = kernel.line(frame.view_of(), oversized)?
+                frame.clear()
+                if !running { break }
+                oversized = false
+            } else if frame.len() == MAX_FRAME {
+                oversized = true
+            } else { frame.push_byte(byte) }
+        }
+    }
+    if !frame.is_empty() { let _ = kernel.line(frame.view_of(), oversized)? }
+    let cancelled = kernel.cancel("")
+    if !cancelled.is_empty() { std.sys.Stdio.write_out(cancelled)? }
+}

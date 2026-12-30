@@ -1,0 +1,11 @@
+Package {
+    name: "rlm_kernel"
+    version: "0.1.0"
+    src: "src"
+    entry: "rlm_kernel.main"
+    ffi: Ffi {}
+    deps: [
+        Dep { name: "rlm" }
+        Dep { name: "jit_blood", allow_ffi: true }
+    ]
+}

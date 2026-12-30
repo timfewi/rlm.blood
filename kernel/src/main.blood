@@ -1,0 +1,61 @@
+namespace rlm_kernel
+
+const WORK_LIMIT: u64 = 10_000_000_000
+
+priv fn release(move loaded: jit_blood.Loaded) needs { jit_blood.Memory } fails { rlm.Error } {
+    jit_blood.release(move loaded) catch {
+        std.os.Errno { .. } => fail rlm.Error { kind: "MemoryError", message: "cannot release image" }
+    }
+}
+
+/// Compile once, then carry the scalar and the remaining fuel across chunks.
+/// Each entry is free in the JIT so reserve one unit for it here.
+priv fn evaluate(cell: rlm.Cell, context: [u8]) -> u64 needs { jit_blood.Memory, jit_blood.Code, std.Unsafe } fails { rlm.Error, jit_blood.SourceError, jit_blood.UnknownEntry, jit_blood.Unsupported, jit_blood.BadArguments, std.os.Errno } {
+    let image = jit_blood.lower(cell.code)?.image("main")?
+    if image.result_type() != .U64 { fail rlm.invalid("main must return u64") }
+    let limit = image.fuel_for(WORK_LIMIT) ?? fail rlm.invalid("image exceeds work limit")
+    let fuel = std.num.min(limit, cell.fuel)
+    let loaded = jit_blood.load(image, 128, 8_388_608)?
+    defer release(move loaded)?
+    let args = cell.args.clone()
+    let start: u64 = 0
+    loop {
+        if fuel == 0 { fail rlm.Error { kind: "Trap", message: "fuel_exhausted" } }
+        let end = if cell.chunk == 0 { context.len() } else { std.num.min(start + cell.chunk, context.len()) }
+        let report = loaded.run(args, context[start..end], fuel - 1)?
+        let result = match report.outcome {
+            .Returned(value) => value
+            .Trapped(trap) => fail rlm.Error { kind: "Trap", message: trap.name() }
+        }
+        if end == context.len() { return result }
+        args[0] = result
+        fuel = report.fuel_left
+        start = end
+    }
+}
+
+priv layer Native: rlm.Engine needs { jit_blood.Memory, jit_blood.Code, std.Unsafe } {
+    fn run(cell: rlm.Cell, context: [u8]) -> u64 fails { rlm.Error } {
+        evaluate(cell, context) catch {
+            jit_blood.SourceError { line, column, message } => fail rlm.Error { kind: "SourceError", message: "$line:$column: $message" }
+            jit_blood.UnknownEntry { .. } => fail rlm.invalid("missing main function")
+            jit_blood.Unsupported { reason } => fail rlm.invalid(reason)
+            jit_blood.BadArguments { reason } => fail rlm.invalid(reason)
+            std.os.Errno { .. } => fail rlm.Error { kind: "MemoryError", message: "cannot map image" }
+            _ => ?
+        }
+    }
+}
+
+pub fn main() -> u8 {
+    provide { std.sys.Host } {
+        provide { std.Unsafe } {
+            provide { jit_blood.Memory, jit_blood.Code } {
+                provide { Native } {
+                    rlm.serve() catch { std.sys.IoError { .. } => return 1 }
+                    0
+                }
+            }
+        }
+    }
+}

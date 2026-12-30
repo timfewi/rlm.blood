@@ -1,0 +1,87 @@
+namespace rlm
+
+pub const MAX_FRAME: u64 = 1_048_576
+pub const MAX_CONTEXT: u64 = 67_108_864
+pub const MAX_EXCERPT: u64 = 4096
+pub const MAX_SOURCE: u64 = 65_536
+pub const MAX_FUEL: u64 = 100_000_000
+pub const MAX_CHUNKS: u64 = 4096
+
+@derive(Show)
+pub struct Error {
+    pub kind: str
+    pub message: str
+}
+
+pub fn invalid(message: str) -> Error {
+    Error { kind: "RequestError", message: message.clone() }
+}
+
+/// A cell receives a read-only context and positional unsigned integers.
+/// In a fold, the first argument is the accumulator.
+pub struct Cell {
+    pub code: str
+    pub args: Vec<u64>
+    pub fuel: u64
+    pub chunk: u64
+}
+
+pub service Engine {
+    fn run(cell: Cell, context: [u8]) -> u64 fails { Error }
+}
+
+pub struct Session {
+    priv context: std.bytes.Bytes
+    priv values: Map<str, u64>
+}
+
+pub fn Session.new() -> Session {
+    Session { context: std.bytes.Bytes.new(), values: Map.new() }
+}
+
+pub fn Session.put(mut s: Session, text: str, append: bool) -> u64 fails { Error } {
+    let used = if append { s.context.len() } else { 0 }
+    if text.len() > MAX_CONTEXT - used { fail invalid("context exceeds 64 MiB") }
+    if !append { s.context.clear() }
+    s.context.push_str(text)
+    s.context.len()
+}
+
+pub fn Session.excerpt(s: Session, start: u64, end: u64) -> str fails { Error } {
+    if start > end || end > s.context.len() || end - start > MAX_EXCERPT {
+        fail invalid("expected an in-bounds range of at most 4096 bytes")
+    }
+    std.text.from_utf8_slice(s.context.view_of()[start..end]) ?? fail invalid("range splits a UTF-8 character")
+}
+
+pub fn Session.resolve(s: Session, value: std.json.Cursor) -> u64 fails { Error, std.json.Bad } {
+    if value.kind()? == .Str {
+        let name = value.as_str()?
+        return s.values.get(name) ?? fail invalid("unknown variable")
+    }
+    value.as_u64()?
+}
+
+pub fn Session.names(s: Session) -> Vec<str> {
+    let names: Vec<str> = []
+    for name in s.values.keys_view() { names.push(name.clone()) }
+    names
+}
+
+pub fn Session.execute(mut s: Session, cell: Cell, save: Option<str>) -> u64 needs { Engine } fails { Error } {
+    if cell.code.len() > MAX_SOURCE { fail invalid("source exceeds 64 KiB") }
+    if cell.fuel > MAX_FUEL { fail invalid("fuel exceeds the cell limit") }
+    if cell.chunk > 0 {
+        if cell.args.is_empty() { fail invalid("a fold requires an initial accumulator") }
+        if cell.chunk > MAX_CONTEXT || s.context.len() > MAX_CHUNKS * cell.chunk {
+            fail invalid("invalid chunk size or more than 4096 chunks")
+        }
+    }
+    if save is .Some(name) {
+        if name.is_empty() || name.len() > 64 { fail invalid("expected a name of 1 to 64 bytes") }
+        if s.values.len() >= 256 && !s.values.contains(name) { fail invalid("variable limit reached") }
+    }
+    let result = Engine.run(cell, s.context.view_of())?
+    if save is .Some(name) { s.values.insert(name.clone(), result) }
+    result
+}

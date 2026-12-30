@@ -1,0 +1,10 @@
+.devenv/
+.direnv/
+/.env
+/secrets.enc.yaml
+result
+result-*
+__pycache__/
+/build/
+/vendor/
+/workspace.blood
