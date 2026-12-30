@@ -11,8 +11,9 @@ priv extern service System {
     fn signal(number: i32, action: u64) -> u64 = "signal"
     fn getppid() -> i32 = "getppid"
     fn getpid() -> i32 = "getpid"
-    fn prctl(option: i32, value: u64) -> i32 fails { std.os.Errno } = "prctl"
+    fn prctl(option: i32, value: u64, second: u64, third: u64, fourth: u64) -> i32 fails { std.os.Errno } = "prctl"
     fn close(descriptor: i32) -> i32 fails { std.os.Errno } = "close"
+    fn close_range(first: u32, last: u32, flags: i32) -> i32 fails { std.os.Errno } = "close_range"
     fn send(channel: i32, bytes: [u8], flags: i32) -> i64 fails { std.os.Errno } = "send"
     fn recv(channel: i32, mut bytes: [u8], flags: i32) -> i64 fails { std.os.Errno } = "recv"
     fn leave(status: i32) = "_exit"
@@ -102,6 +103,14 @@ priv fn work(channel: i32, cell: rlm.Cell, context: [u8]) needs { System, jit_bl
     }
 }
 
+/// Compile and run the source only behind the filter.
+priv fn confined_work(channel: i32, cell: rlm.Cell, context: [u8]) needs { System, jit_blood.Memory, jit_blood.Code, std.Unsafe } fails { rlm.Error } {
+    confine(cell_filter(channel)) catch {
+        std.os.Errno { .. } => return put(channel, FAILURE, "ProcessError", "cannot confine the cell process")?
+    }
+    work(channel, cell, context)?
+}
+
 /// Fork the process of a cell. The program that started the kernel may have left `SIGCHLD`
 /// ignored. Then Linux would reap a child by itself, and `stop` could signal a process that got
 /// its number later.
@@ -117,10 +126,10 @@ priv fn start(cell: rlm.Cell, context: [u8]) -> rlm.Job needs { System, jit_bloo
         }
     }
     if process == 0 {
-        let is_tied = (System.prctl(DIE_WITH_PARENT, SIGKILL.to_u64()) ?? -1) == 0
+        let is_tied = (System.prctl(DIE_WITH_PARENT, SIGKILL.to_u64(), 0, 0, 0) ?? -1) == 0
         if is_tied && System.getppid() == session {
             for descriptor in [ends[0], 0, 1] { let _ = System.close(descriptor) ?? 0 }
-            work(ends[1], cell, context) catch { rlm.Error { .. } => System.leave(1) }
+            confined_work(ends[1], cell, context) catch { rlm.Error { .. } => System.leave(1) }
         }
         System.leave(0)
     }

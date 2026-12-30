@@ -123,7 +123,8 @@ replies or the wait is cancelled.
   Set `fuel` on `execute` to limit work across all chunks (at most 20 billion
   units, further capped by image size). With the default, an endless cell can run
   for half a minute or longer.
-  The kernel provides no sandbox and does not run the JIT certificate checker.
+  Seccomp filters keep the kernel and its cells away from files, networks and
+  other programs, but do not limit memory. The JIT certificate checker does not run.
 - On `error`, inspect `ename` and `evalue`. For an identified request, read
   its `done` with status `error`. Correct a `SourceError` or narrow a scan
   after a `Trap` and retry with a fresh ID. Previously saved values remain

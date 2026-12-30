@@ -78,6 +78,12 @@ pub fn main() -> u8 {
     provide { std.sys.Host } {
         provide { std.Unsafe } {
             provide { System, jit_blood.Memory, jit_blood.Code } {
+                confine_session() catch {
+                    std.os.Errno { code } => {
+                        std.sys.Stdio.eprintln("rlm-blood: cannot enter the sandbox, which needs Linux 5.9 with seccomp (errno $code)")
+                        return 1
+                    }
+                }
                 provide { Native } {
                     rlm.serve() catch { std.sys.IoError { .. } => return 1 }
                     0

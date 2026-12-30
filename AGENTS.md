@@ -9,7 +9,8 @@ before changing message formats.
 - `rlm/src/` owns session state, request validation, framing and host messages.
   Keep this package independent of the JIT so its tests run with a test engine.
 - `kernel/src/` implements the engine with jit-blood. Keep executable memory,
-  the process of each cell, native calls and resource cleanup here.
+  the process of each cell, native calls and resource cleanup here. The seccomp
+  filters in `sandbox.blood` list every system call that is allowed.
 - `vendor/jit-blood` is a Git submodule pinned to a reviewed revision. Change
   the adapter in `kernel/` and contribute compiler changes upstream. Avoid
   editing files under `vendor/`.
@@ -32,6 +33,7 @@ and `just build` as well.
 - Check limits before allocating or executing. A failed cell must leave
   previously saved values intact. Charge every chunk to the same budget.
 - Never grant cells direct access to files, processes, network or credentials.
-  Run untrusted code in an isolated offline guest.
+  Run untrusted code in an isolated offline guest. A new entry in a seccomp
+  filter needs a reason and a test in `sandbox_tests.blood`.
 - Add a regression test for each new failure path. Update the README and
   examples when the public API or protocol changes.
