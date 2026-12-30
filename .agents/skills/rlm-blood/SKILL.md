@@ -93,6 +93,13 @@ replies or the wait is cancelled.
   `{"type":"host_reply","id":"host-1","data":{"status":"ok","result":{"name":"reader"}}}`.
   This simulates acceptance. Never report a simulated reply as a child result.
   Decode the JSON in `result.text` once `ask` completes. Stale host IDs are ignored.
+- A cell can ask by itself with `ask(question: [u8], text: [u8]) -> [u8]`, for
+  example once per line. Each call emits a `host_request` of the type `rlm.ask`
+  with `question` and `text` while the `execute` is still open. Reply with the
+  answer itself as `result`, best as a JSON string. One request is open at a time.
+  See the [example](../../../README.md#ask-from-inside-a-cell).
+- To refuse a request, send another `status` and explain it in `data.error`.
+  That ends an asking cell. The context and all saved values stay.
 - To poll, send `{"type":"collect","id":"poll","target":"reader"}`.
   Handle the new `rlm.collect` host request the same way. Its timeout is zero.
   The kernel does not limit the number of requests. The host owns that budget.
@@ -107,11 +114,15 @@ replies or the wait is cancelled.
   There is no built-in provider, persistent session store or child scheduler.
 - Cells accept the [pinned JIT subset](../../../vendor/jit-blood/README.md#supported-language).
   There are no imports, shell commands, file or network access. A `[u8]`
-  result is a part of the context or a literal. A cell cannot build new text.
-- Native execution is synchronous. `interrupt` cannot stop a running cell.
+  result is a part of the context, a literal or an answer of the host. A cell
+  cannot build new text.
+- To stop a cell, send `{"type":"interrupt","id":"ID"}` with the ID of its
+  `execute`, or set `timeout_ms` (1 to 3,600,000) on the `execute` beforehand.
+  Either way the context and saved values stay. Time spent waiting for an
+  answer to `ask` does not count.
   Set `fuel` on `execute` to limit work across all chunks (at most 20 billion
   units, further capped by image size). With the default, an endless cell can run
-  for half a minute or longer. Compilation and wall time need separate limits.
+  for half a minute or longer.
   The kernel provides no sandbox and does not run the JIT certificate checker.
 - On `error`, inspect `ename` and `evalue`. For an identified request, read
   its `done` with status `error`. Correct a `SourceError` or narrow a scan
@@ -119,6 +130,7 @@ replies or the wait is cancelled.
   usable. A framing error with `id:null` has no matching `done`.
 
 See the [resource limits](../../../README.md#limits) for sizing requests.
-To embed the library, supply `rlm.Engine` and `std.sys.Stdio` to `rlm.serve()`.
+To embed the library, supply `rlm.Engine` with `start`, `wait`, `next`, `answer`
+and `stop`, `std.sys.Clock` and `std.sys.Stdio` to `rlm.serve()`.
 The [test engine](../../../rlm/src/session_tests.blood) shows how to simulate
 a session. Its `length` and `identity` shortcuts work only in tests.

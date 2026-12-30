@@ -24,4 +24,14 @@
 {"type":"execute","id":"saved","code":"fn main(ctx: [u8]) -> [u8] { ctx[0..ctx.find_byte(0, ctx.len(), 10)] }","save":"start"}
 {"type":"execute","id":"folded","code":"fn main(ctx: [u8], n: u64) -> [u8] { ctx }","args":[0],"chunk":4}
 {"type":"execute","id":"bool","code":"fn main() -> bool { true }"}
+{"type":"context","id":"log-2","text":"ok\nERR disk\nERR ✓\n"}
+{"type":"execute","id":"judge","code":"fn main(ctx: [u8]) -> u64 {\n    let severe: u64 = 0\n    let pos: u64 = 0\n    while pos < ctx.len() {\n        let end = ctx.find_byte(pos, ctx.len(), 10)\n        let line: [u8] = ctx[pos..end]\n        if line.starts_with(b\"ERR\") {\n            let answer = ask(b\"Is this severe? Answer yes or no.\", line)\n            if answer == b\"yes\" { severe += 1 }\n        }\n        pos = end + 1\n    }\n    severe\n}"}
+{"type":"host_reply","id":"host-3","data":{"status":"ok","result":"yes"}}
+{"type":"list_names","id":"blocked"}
+{"type":"host_reply","id":"host-4","data":{"status":"ok","result":"no"}}
+{"type":"execute","id":"refused","save":"severe","code":"fn main(ctx: [u8]) -> u64 {\n    let severe: u64 = 0\n    let pos: u64 = 0\n    while pos < ctx.len() {\n        let end = ctx.find_byte(pos, ctx.len(), 10)\n        let line: [u8] = ctx[pos..end]\n        if line.starts_with(b\"ERR\") {\n            let answer = ask(b\"Is this severe? Answer yes or no.\", line)\n            if answer == b\"yes\" { severe += 1 }\n        }\n        pos = end + 1\n    }\n    severe\n}"}
+{"type":"host_reply","id":"host-5","data":{"status":"error","error":"no questions left"}}
+{"type":"execute","id":"stopped","code":"fn main() -> u64 {\n    while true {}\n    0\n}","timeout_ms":50,"save":"errors"}
+{"type":"slice","id":"after","start":0,"end":2}
+{"type":"list_names","id":"kept"}
 {"type":"shutdown"}

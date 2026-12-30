@@ -8,10 +8,17 @@ priv fn release(move loaded: jit_blood.Loaded) needs { jit_blood.Memory } fails 
     }
 }
 
+/// What a cell can call. It is left out for a source without the name, because the way to the
+/// host counts in the work of each pass.
+priv fn host_functions(source: str) -> Vec<jit_blood.HostFunction> {
+    if !source.contains("ask") { return [] }
+    [jit_blood.HostFunction { name: "ask", parameters: [.Bytes, .Bytes], result: .Bytes }]
+}
+
 /// Compile once, then carry the scalar and the remaining fuel across chunks.
 /// Each entry is free in the JIT so reserve one unit for it here.
-priv fn evaluate(cell: rlm.Cell, context: [u8]) -> rlm.Output needs { jit_blood.Memory, jit_blood.Code, std.Unsafe } fails { rlm.Error, jit_blood.SourceError, jit_blood.UnknownEntry, jit_blood.Unsupported, jit_blood.BadArguments, std.os.Errno } {
-    let image = jit_blood.lower(cell.code)?.image("main")?
+priv fn evaluate(channel: i32, cell: rlm.Cell, context: [u8]) -> rlm.Output needs { System, jit_blood.Memory, jit_blood.Code, std.Unsafe } fails { rlm.Error, jit_blood.SourceError, jit_blood.UnknownEntry, jit_blood.Unsupported, jit_blood.BadArguments, jit_blood.BadAnswer, std.os.Errno } {
+    let image = jit_blood.lower_with(cell.code, host_functions(cell.code))?.image("main")?
     let is_text = image.result_type() == .Bytes
     if !is_text && image.result_type() != .U64 { fail rlm.invalid("main must return u64 or [u8]") }
     if is_text && cell.chunk > 0 { fail rlm.invalid("a fold must return u64") }
@@ -24,7 +31,9 @@ priv fn evaluate(cell: rlm.Cell, context: [u8]) -> rlm.Output needs { jit_blood.
     loop {
         if fuel == 0 { fail rlm.Error { kind: "Trap", message: "fuel_exhausted" } }
         let end = if cell.chunk == 0 { context.len() } else { std.num.min(start + cell.chunk, context.len()) }
-        let report = loaded.run(args, context[start..end], fuel - 1)?
+        let report = loaded.run_with(args, context[start..end], fuel - 1) { request =>
+            .Text(ask(channel, request.text(0), request.text(1))?)
+        }?
         let result = match report.outcome {
             .Returned(value) => value
             .Trapped(trap) => fail rlm.Error { kind: "Trap", message: trap.name() }
@@ -40,23 +49,35 @@ priv fn evaluate(cell: rlm.Cell, context: [u8]) -> rlm.Output needs { jit_blood.
     }
 }
 
-priv layer Native: rlm.Engine needs { jit_blood.Memory, jit_blood.Code, std.Unsafe } {
-    fn run(cell: rlm.Cell, context: [u8]) -> rlm.Output fails { rlm.Error } {
-        evaluate(cell, context) catch {
-            jit_blood.SourceError { line, column, message } => fail rlm.Error { kind: "SourceError", message: "$line:$column: $message" }
-            jit_blood.UnknownEntry { .. } => fail rlm.invalid("missing main function")
-            jit_blood.Unsupported { reason } => fail rlm.invalid(reason)
-            jit_blood.BadArguments { reason } => fail rlm.invalid(reason)
-            std.os.Errno { .. } => fail rlm.Error { kind: "MemoryError", message: "cannot map image" }
-            _ => ?
+/// Run a cell and name its failure for the host.
+priv fn run(channel: i32, cell: rlm.Cell, context: [u8]) -> rlm.Output needs { System, jit_blood.Memory, jit_blood.Code, std.Unsafe } fails { rlm.Error } {
+    evaluate(channel, cell, context) catch {
+        jit_blood.SourceError { line, column, message } => fail rlm.Error { kind: "SourceError", message: "$line:$column: $message" }
+        jit_blood.UnknownEntry { .. } => fail rlm.invalid("missing main function")
+        jit_blood.Unsupported { reason } => fail rlm.invalid(reason)
+        jit_blood.BadArguments { reason } => fail rlm.invalid(reason)
+        jit_blood.BadAnswer { reason } => fail rlm.Error { kind: "HostError", message: reason }
+        std.os.Errno { .. } => fail rlm.Error { kind: "MemoryError", message: "cannot map image" }
+        _ => ?
+    }
+}
+
+priv layer Native: rlm.Engine needs { System, jit_blood.Memory, jit_blood.Code, std.Unsafe } {
+    fn start(cell: rlm.Cell, context: [u8]) -> rlm.Job fails { rlm.Error } {
+        start(cell, context) catch {
+            std.os.Errno { .. } => fail rlm.Error { kind: "ProcessError", message: "cannot start the cell process" }
         }
     }
+    fn wait(job: rlm.Job, limit: Option<u64>, watches_input: bool) -> rlm.Wake fails { rlm.Error } { wait(job, limit, watches_input)? }
+    fn next(job: rlm.Job) -> rlm.Step fails { rlm.Error } { next(job)? }
+    fn answer(job: rlm.Job, text: [u8]) fails { rlm.Error } { put(job.channel, ANSWER, "", text)? }
+    fn stop(job: rlm.Job) { stop(job) }
 }
 
 pub fn main() -> u8 {
     provide { std.sys.Host } {
         provide { std.Unsafe } {
-            provide { jit_blood.Memory, jit_blood.Code } {
+            provide { System, jit_blood.Memory, jit_blood.Code } {
                 provide { Native } {
                     rlm.serve() catch { std.sys.IoError { .. } => return 1 }
                     0

@@ -1,9 +1,11 @@
 Package {
     name: "rlm_kernel"
-    version: "0.1.1"
+    version: "0.1.2"
     src: "src"
     entry: "rlm_kernel.main"
-    ffi: Ffi {}
+    ffi: Ffi {
+        symbols: ["poll", "socketpair", "fork", "waitpid", "kill", "signal", "getppid", "getpid", "prctl", "close", "send", "recv", "_exit"]
+    }
     deps: [
         Dep { name: "rlm" }
         Dep { name: "jit_blood", allow_ffi: true }
