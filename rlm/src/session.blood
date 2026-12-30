@@ -4,9 +4,13 @@ pub const MAX_FRAME: u64 = 1_048_576
 pub const MAX_CONTEXT: u64 = 67_108_864
 pub const MAX_EXCERPT: u64 = 4096
 pub const MAX_TEXT: u64 = 65_536
+pub const MAX_QUESTION: u64 = 2048
 pub const MAX_SOURCE: u64 = 65_536
+pub const MAX_NAME: u64 = 64
+pub const MAX_ID: u64 = 128
 pub const MAX_FUEL: u64 = 20_000_000_000
 pub const MAX_CHUNKS: u64 = 4096
+pub const MAX_TIMEOUT_MS: u64 = 3_600_000
 
 @derive(Show)
 pub struct Error {
@@ -16,6 +20,15 @@ pub struct Error {
 
 pub fn invalid(message: str) -> Error {
     Error { kind: "RequestError", message: message.clone() }
+}
+
+/// Decode a JSON string of at most `limit` bytes. One byte takes up to six in JSON, so a string
+/// that cannot fit is refused before it is decoded.
+priv fn bounded(value: std.json.Cursor, limit: u64, message: str) -> str fails { Error, std.json.Bad } {
+    if value.raw()?.len() > 6 * limit + 2 { fail invalid(message) }
+    let text = value.as_str()?
+    if text.len() > limit { fail invalid(message) }
+    text
 }
 
 /// A cell receives a read-only context and positional unsigned integers.
@@ -30,8 +43,28 @@ pub struct Cell {
 /// What `main` returned. Only numbers can be saved or carried across chunks.
 pub enum Output { Number(u64), Text(Vec<u8>) }
 
+/// A started cell. Only the engine knows what the numbers mean.
+@derive(Copy)
+pub struct Job { pub process: i32, pub channel: i32 }
+
+/// Why a started cell waits: it has ended, or it needs an answer from the host.
+pub enum Step { Returned(Output), Asked { question: str, text: str } }
+
+/// Why a wait ended.
+@derive(Copy)
+pub enum Wake { Report, Input, Nothing }
+
+/// Runs one cell at a time. The session calls `stop` once for every started cell, also for
+/// one that has returned or failed.
 pub service Engine {
-    fn run(cell: Cell, context: [u8]) -> Output fails { Error }
+    fn start(cell: Cell, context: [u8]) -> Job fails { Error }
+    /// Wait until the cell has something to report, standard input is readable or the time in
+    /// nanoseconds has passed. It may end early with `Nothing`. A report comes first.
+    fn wait(job: Job, limit: Option<u64>, watches_input: bool) -> Wake fails { Error }
+    /// Take the report that `wait` announced.
+    fn next(job: Job) -> Step fails { Error }
+    fn answer(job: Job, text: [u8]) fails { Error }
+    fn stop(job: Job)
 }
 
 pub struct Session {
@@ -60,7 +93,7 @@ pub fn Session.excerpt(s: Session, start: u64, end: u64) -> str fails { Error } 
 
 pub fn Session.resolve(s: Session, value: std.json.Cursor) -> u64 fails { Error, std.json.Bad } {
     if value.kind()? == .Str {
-        let name = value.as_str()?
+        let name = bounded(value, MAX_NAME, "unknown variable")?
         return s.values.get(name) ?? fail invalid("unknown variable")
     }
     value.as_u64()?
@@ -72,7 +105,10 @@ pub fn Session.names(s: Session) -> Vec<str> {
     names
 }
 
-pub fn Session.execute(mut s: Session, cell: Cell, save: Option<str>) -> str needs { Engine } fails { Error } {
+const NAME_RANGE: str = "expected a name of 1 to 64 bytes"
+
+/// Check the limits of a cell before the engine starts it.
+priv fn admit(s: Session, cell: Cell, save: Option<str>) fails { Error } {
     if cell.code.len() > MAX_SOURCE { fail invalid("source exceeds 64 KiB") }
     if cell.fuel > MAX_FUEL { fail invalid("fuel exceeds the cell limit") }
     if cell.chunk > 0 {
@@ -82,17 +118,21 @@ pub fn Session.execute(mut s: Session, cell: Cell, save: Option<str>) -> str nee
         }
     }
     if save is .Some(name) {
-        if name.is_empty() || name.len() > 64 { fail invalid("expected a name of 1 to 64 bytes") }
+        if name.is_empty() || name.len() > MAX_NAME { fail invalid(NAME_RANGE) }
         if s.values.len() >= 256 && !s.values.contains(name) { fail invalid("variable limit reached") }
     }
-    match Engine.run(cell, s.context.view_of())? {
+}
+
+/// Turn what `main` returned into the text of the result and save it if asked to.
+priv fn finish(mut s: Session, output: Output, chunk: u64, save: Option<str>) -> str fails { Error } {
+    match output {
         .Number(value) => {
             if save is .Some(name) { s.values.insert(name.clone(), value) }
             "$value"
         }
         .Text(bytes) => {
             if save is .Some(_) { fail invalid("only a u64 result can be saved") }
-            if cell.chunk > 0 { fail invalid("a fold must return u64") }
+            if chunk > 0 { fail invalid("a fold must return u64") }
             if bytes.len() > MAX_TEXT { fail invalid("text result exceeds 64 KiB") }
             std.text.from_utf8_slice(bytes) ?? fail invalid("text result is not valid UTF-8")
         }

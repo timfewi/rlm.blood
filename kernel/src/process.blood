@@ -1,0 +1,171 @@
+namespace rlm_kernel
+
+/// Each cell runs in a child process with its own copy of the context. The child reports over
+/// a socket and never touches the protocol streams of the session.
+priv extern service System {
+    fn poll(mut batch: std.os.PollBatch, count: u64, milliseconds: i32) -> i32 fails { std.os.Errno } = "poll"
+    fn socketpair(domain: i32, kind: i32, protocol: i32, @ptr mut ends: [i32]) -> i32 fails { std.os.Errno } = "socketpair"
+    fn fork() -> i32 fails { std.os.Errno } = "fork"
+    fn waitpid(process: i32, mut status: i32, options: i32) -> i32 fails { std.os.Errno } = "waitpid"
+    fn kill(process: i32, signal: i32) -> i32 fails { std.os.Errno } = "kill"
+    fn signal(number: i32, action: u64) -> u64 = "signal"
+    fn getppid() -> i32 = "getppid"
+    fn getpid() -> i32 = "getpid"
+    fn prctl(option: i32, value: u64) -> i32 fails { std.os.Errno } = "prctl"
+    fn close(descriptor: i32) -> i32 fails { std.os.Errno } = "close"
+    fn send(channel: i32, bytes: [u8], flags: i32) -> i64 fails { std.os.Errno } = "send"
+    fn recv(channel: i32, mut bytes: [u8], flags: i32) -> i64 fails { std.os.Errno } = "recv"
+    fn leave(status: i32) = "_exit"
+}
+
+const UNIX: i32 = 1
+/// `SOCK_SEQPACKET | SOCK_CLOEXEC`
+const PACKETS: i32 = 0x80005
+const NO_SIGNAL: i32 = 0x4000
+/// `MSG_TRUNC`: `recv` returns the length of the packet, also if it did not fit.
+const FULL_LENGTH: i32 = 0x20
+const SIGKILL: i32 = 9
+const SIGCHLD: i32 = 17
+const DEFAULT_ACTION: u64 = 0
+const SIGNAL_ERROR: u64 = std.u64.MAX
+const DIE_WITH_PARENT: i32 = 1
+
+/// The kinds of packets.
+const NUMBER: u8 = 'n'
+const TEXT: u8 = 't'
+const QUESTION: u8 = 'q'
+const FAILURE: u8 = 'f'
+const ANSWER: u8 = 'a'
+
+priv fn lost() -> rlm.Error { rlm.Error { kind: "ProcessError", message: "the cell process ended unexpectedly" } }
+
+/// Every report and every answer is one packet with two parts. Whoever waits gets all of it or
+/// nothing, so a cell that stops halfway cannot hold up the session.
+priv struct Packet { kind: u8, head: Vec<u8>, tail: Vec<u8> }
+
+/// The kind and the length of the first part.
+const HEADER: u64 = 3
+const MAX_PACKET: u64 = HEADER + rlm.MAX_QUESTION + rlm.MAX_TEXT
+
+priv fn put(channel: i32, kind: u8, head: [u8], tail: [u8]) needs { System } fails { rlm.Error } {
+    if head.len() > rlm.MAX_QUESTION || tail.len() > rlm.MAX_TEXT { fail lost() }
+    let packet = std.bytes.Bytes.with_capacity(HEADER + head.len() + tail.len())
+    packet.push_byte(kind)
+    packet.push_u16_le(head.len().to_u16())
+    packet.push_bytes(head)
+    packet.push_bytes(tail)
+    loop {
+        let _ = System.send(channel, packet.view_of(), NO_SIGNAL) catch {
+            std.os.Errno { code } if code == std.os.EINTR => continue
+            std.os.Errno { .. } => fail lost()
+        }
+        return
+    }
+}
+
+/// Receive one packet. A longer one than the protocol allows is refused.
+priv fn take(channel: i32) -> Packet needs { System } fails { rlm.Error } {
+    let bytes: Vec<u8> = Vec.filled(MAX_PACKET, 0)
+    let size: u64 = 0
+    loop {
+        size = (System.recv(channel, mut bytes.items.slice_mut(0, MAX_PACKET), FULL_LENGTH) catch {
+            std.os.Errno { code } if code == std.os.EINTR => continue
+            std.os.Errno { .. } => fail lost()
+        }).to_u64()
+        break
+    }
+    if size < HEADER || size > MAX_PACKET { fail lost() }
+    let split = HEADER + bytes[1].to_u64() + (bytes[2].to_u64() << 8)
+    if split > size { fail lost() }
+    Packet { kind: bytes[0], head: bytes.slice(HEADER, split), tail: bytes.slice(split, size) }
+}
+
+priv fn text_of(bytes: [u8]) -> str fails { rlm.Error } { std.text.from_utf8_slice(bytes) ?? fail lost() }
+
+/// Ask the host from inside a cell and wait for its answer.
+priv fn ask(channel: i32, question: [u8], text: [u8]) -> Vec<u8> needs { System } fails { rlm.Error } {
+    if question.is_empty() || question.len() > rlm.MAX_QUESTION { fail rlm.invalid("ask needs a question of 1 to 2048 bytes") }
+    if text.len() > rlm.MAX_TEXT { fail rlm.invalid("ask takes at most 64 KiB of text") }
+    if !std.bytes.is_valid_utf8(question) || !std.bytes.is_valid_utf8(text) { fail rlm.invalid("ask needs valid UTF-8") }
+    put(channel, QUESTION, question, text)?
+    let Packet { kind, tail, .. } = take(channel)?
+    if kind != ANSWER { fail lost() }
+    tail
+}
+
+/// Run the cell in the child and report how it ended.
+priv fn work(channel: i32, cell: rlm.Cell, context: [u8]) needs { System, jit_blood.Memory, jit_blood.Code, std.Unsafe } fails { rlm.Error } {
+    match try run(channel, cell, context) {
+        .Ok(.Number(value)) => put(channel, NUMBER, "", "$value")?
+        .Ok(.Text(bytes)) => put(channel, TEXT, "", bytes)?
+        .Err(error) => put(channel, FAILURE, error.kind, error.message)?
+    }
+}
+
+/// Fork the process of a cell. The program that started the kernel may have left `SIGCHLD`
+/// ignored. Then Linux would reap a child by itself, and `stop` could signal a process that got
+/// its number later.
+priv fn start(cell: rlm.Cell, context: [u8]) -> rlm.Job needs { System, jit_blood.Memory, jit_blood.Code, std.Unsafe } fails { std.os.Errno } {
+    if System.signal(SIGCHLD, DEFAULT_ACTION) == SIGNAL_ERROR { fail std.os.Errno { code: std.os.EINVAL } }
+    let ends: Vec<i32> = [0, 0]
+    let _ = System.socketpair(UNIX, PACKETS, 0, mut ends.items.slice_mut(0, 2))?
+    let session = System.getpid()
+    let process = System.fork() catch {
+        e => {
+            for end in ends { let _ = System.close(end) ?? 0 }
+            fail e
+        }
+    }
+    if process == 0 {
+        let is_tied = (System.prctl(DIE_WITH_PARENT, SIGKILL.to_u64()) ?? -1) == 0
+        if is_tied && System.getppid() == session {
+            for descriptor in [ends[0], 0, 1] { let _ = System.close(descriptor) ?? 0 }
+            work(ends[1], cell, context) catch { rlm.Error { .. } => System.leave(1) }
+        }
+        System.leave(0)
+    }
+    let _ = System.close(ends[1]) ?? 0
+    rlm.Job { process, channel: ends[0] }
+}
+
+/// Wait for the cell, for standard input or for the time to pass. The time is rounded up to
+/// milliseconds, so that a wait for a last fraction does not return at once.
+priv fn wait(job: rlm.Job, limit: Option<u64>, watches_input: bool) -> rlm.Wake needs { System } fails { rlm.Error } {
+    let batch = std.os.poll_batch(job.channel, std.os.POLLIN)
+    if watches_input { batch.items[1] = std.os.PollFd { fd: 0, events: std.os.POLLIN, revents: 0 } }
+    let milliseconds: i32 = if limit is .Some(nanoseconds) {
+        std.num.min((nanoseconds + 999_999) / 1_000_000, rlm.MAX_TIMEOUT_MS).to_i32()
+    } else { -1 }
+    let _ = System.poll(mut batch, if watches_input { 2 } else { 1 }, milliseconds) catch {
+        std.os.Errno { code } if code == std.os.EINTR => return .Nothing
+        std.os.Errno { .. } => fail rlm.Error { kind: "ProcessError", message: "cannot wait for the cell process" }
+    }
+    if batch.items[0].revents != 0 { return .Report }
+    if watches_input && batch.items[1].revents != 0 { return .Input }
+    .Nothing
+}
+
+/// Take the message in which the cell ends or asks.
+priv fn next(job: rlm.Job) -> rlm.Step needs { System } fails { rlm.Error } {
+    let Packet { kind, head, tail } = take(job.channel)?
+    if kind == QUESTION { return .Asked { question: text_of(head)?, text: text_of(tail)? } }
+    if kind == NUMBER { return .Returned(.Number(std.num.parse_u64(text_of(tail)?) ?? fail lost())) }
+    if kind == TEXT { return .Returned(.Text(move tail)) }
+    if kind == FAILURE { fail rlm.Error { kind: text_of(head)?, message: text_of(tail)? } }
+    fail lost()
+}
+
+/// End the child, whether it still runs or not, and leave nothing of it behind. A closed
+/// channel also ends a child that waits for an answer.
+priv fn stop(job: rlm.Job) needs { System } {
+    let _ = System.close(job.channel) ?? 0
+    let _ = System.kill(job.process, SIGKILL) ?? 0
+    let status: i32 = 0
+    loop {
+        let _ = System.waitpid(job.process, mut status, 0) catch {
+            std.os.Errno { code } if code == std.os.EINTR => continue
+            std.os.Errno { .. } => 0
+        }
+        break
+    }
+}

@@ -48,3 +48,19 @@
 {"event":"done","id":"folded","status":"error"}
 {"event":"error","id":"bool","ename":"RequestError","evalue":"main must return u64 or [u8]","traceback":[]}
 {"event":"done","id":"bool","status":"error"}
+{"event":"result","id":"log-2","text":"20"}
+{"event":"done","id":"log-2","status":"ok"}
+{"event":"host_request","id":"host-3","data":{"type":"rlm.ask","question":"Is this severe? Answer yes or no.","text":"ERR disk"}}
+{"event":"host_request","id":"host-4","data":{"type":"rlm.ask","question":"Is this severe? Answer yes or no.","text":"ERR ✓"}}
+{"event":"error","id":"blocked","ename":"RequestError","evalue":"waiting for host_reply","traceback":[]}
+{"event":"done","id":"blocked","status":"error"}
+{"event":"result","id":"judge","text":"1"}
+{"event":"done","id":"judge","status":"ok"}
+{"event":"host_request","id":"host-5","data":{"type":"rlm.ask","question":"Is this severe? Answer yes or no.","text":"ERR disk"}}
+{"event":"error","id":"refused","ename":"HostError","evalue":"no questions left","traceback":[]}
+{"event":"done","id":"refused","status":"error"}
+{"event":"error","id":"stopped","ename":"Timeout","evalue":"time limit reached","traceback":[]}
+{"event":"done","id":"stopped","status":"error"}
+{"event":"result","id":"after","text":"ok"}
+{"event":"done","id":"after","status":"ok"}
+{"event":"done","id":"kept","status":"ok","names":["errors","start","stop"]}

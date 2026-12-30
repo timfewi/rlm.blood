@@ -1,14 +1,90 @@
 namespace rlm
 
-/// Exercise the protocol without executable memory or a model provider.
-priv layer Example: Engine {
-    fn run(cell: Cell, context: [u8]) -> Output fails { Error } {
-        if cell.code == "length" { return .Number(context.len()) }
-        if cell.code == "identity" && cell.args.len() == 1 { return .Number(cell.args[0]) }
-        if cell.code == "text" { return .Text(std.bytes.Bytes.into_vec(copy_of(context))) }
-        if cell.code == "invalid" { return .Text([255]) }
-        fail invalid("cell failed")
+priv struct Script {
+    code: str = ""
+    args: Vec<u64> = []
+    context: Vec<u8> = []
+    answers: Vec<str> = []
+    is_waiting: bool = false
+    /// Cells that were started and not stopped yet.
+    open: u64 = 0
+}
+
+/// How many cells of the test engine still run.
+priv service Jobs {
+    fn open() -> u64
+}
+
+/// Exercise the protocol without executable memory or a model provider. The cell `ask` puts as
+/// many questions about the context as its argument says and returns the answers. With a second
+/// argument the questions are empty. It computes 3 ms before each report, and the host takes an
+/// hour for an answer. The cell `dying` ends during its first question. The cell `slow` returns
+/// once the input has ended or is held back, `endless` never does.
+priv layer Example: Engine, Jobs needs { std.sys.Clock.TestControl } {
+    let state: std.sync.Shared<std.sync.Mutex<Script>> = std.sync.Shared.new_mutex<Script>(Script {})
+    fn start(cell: Cell, context: [u8]) -> Job fails { Error } {
+        if cell.code == "refused" { fail invalid("cannot start") }
+        std.sync.Shared.with_mutex(state) { mut script =>
+            script.code = cell.code.clone()
+            script.args = cell.args.clone()
+            script.context = std.bytes.Bytes.into_vec(copy_of(context))
+            script.answers.clear()
+            script.is_waiting = false
+            script.open += 1
+        }
+        Job { process: 1, channel: 2 }
     }
+    fn wait(_job: Job, limit: Option<u64>, watches_input: bool) -> Wake fails { Error } {
+        let is_waiting = std.sync.Shared.with_mutex(state) { mut script => script.is_waiting }
+        let code = std.sync.Shared.with_mutex(state) { mut script => script.code.clone() }
+        if is_waiting && code != "dying" {
+            std.sys.Clock.Test.advance(std.time.millis(3_600_000))
+            return if watches_input { .Input } else { .Nothing }
+        }
+        if code == "ask" { std.sys.Clock.Test.advance(std.time.millis(3)) }
+        if code != "slow" && code != "endless" { return .Report }
+        if watches_input { return .Input }
+        if code == "slow" { return .Report }
+        let .Some(nanoseconds) = limit else { fail invalid("this cell never ends") }
+        std.sys.Clock.Test.advance(std.time.Duration { ns: std.num.min(nanoseconds, 1_000_000).to_i64() })
+        .Nothing
+    }
+    fn next(_job: Job) -> Step fails { Error } {
+        let step: Result<Step, Error> = std.sync.Shared.with_mutex(state) { mut script =>
+            let step = try script.step()
+            script.is_waiting = step is .Ok(.Asked { .. })
+            step
+        }
+        step?
+    }
+    fn answer(_job: Job, text: [u8]) fails { Error } {
+        let answer = std.text.from_utf8_slice(text) ?? fail invalid("not UTF-8")
+        if answer == "broken" { fail invalid("the cell is gone") }
+        std.sync.Shared.with_mutex(state) { mut script =>
+            script.answers.push(answer.clone())
+            script.is_waiting = false
+        }
+    }
+    fn stop(_job: Job) {
+        std.sync.Shared.with_mutex(state) { mut script => script.open -= 1 }
+    }
+    fn open() -> u64 {
+        std.sync.Shared.with_mutex(state) { mut script => script.open }
+    }
+}
+
+priv fn Script.step(script: Script) -> Step fails { Error } {
+    if script.code == "length" || script.code == "slow" { return .Returned(.Number(script.context.len())) }
+    if script.code == "identity" && script.args.len() == 1 { return .Returned(.Number(script.args[0])) }
+    if script.code == "text" { return .Returned(.Text(script.context.clone())) }
+    if script.code == "invalid" { return .Returned(.Text([255])) }
+    if script.code == "dying" { return .Asked { question: "still there?", text: "" } }
+    if script.code == "ask" {
+        if script.answers.len() == script.args[0] { return .Returned(.Text(std.bytes.of_str(std.text.join(script.answers, "|")))) }
+        let question = if script.args.len() > 1 { "" } else { "question ${script.answers.len() + 1}" }
+        return .Asked { question, text: std.text.from_utf8_slice(script.context) ?? "" }
+    }
+    fail invalid("cell failed")
 }
 
 priv fn copy_of(bytes: [u8]) -> std.bytes.Bytes {
@@ -18,11 +94,29 @@ priv fn copy_of(bytes: [u8]) -> std.bytes.Bytes {
 }
 
 priv fn exchange(input: str) -> str fails { std.sys.IoError, std.Malformed } {
-    provide { Example, std.sys.Stdio.Capture } {
-        std.sys.Stdio.Capture.feed_text(input)
-        serve()?
-        std.sys.Stdio.Capture.stdout_text()?
+    provide { std.sys.Clock.Test, Example, std.sys.Stdio.Capture } { talk(input)? }
+}
+
+/// Deliver one line per read, like a host that waits for each event.
+priv layer Paced: std.sys.Stdio needs { std.sys.Stdio } {
+    fn read_in_max(mut into: std.bytes.Bytes, max: u64) -> u64 fails { std.sys.IoError } {
+        let count: u64 = 0
+        while count < max {
+            if std.sys.Stdio.read_in_max(mut into, 1)? == 0 { return count }
+            count += 1
+            if into.view_of()[into.len() - 1] == '\n' { return count }
+        }
+        count
     }
+    ..
+}
+
+priv fn talk(input: str) -> str needs { Engine, Jobs, std.sys.Clock, std.sys.Stdio, std.sys.Stdio.CaptureControl } fails { std.sys.IoError, std.Malformed } {
+    std.sys.Stdio.Capture.clear_stdout()
+    std.sys.Stdio.Capture.feed_text(input)
+    serve()?
+    assert Jobs.open() == 0
+    std.sys.Stdio.Capture.stdout_text()?
 }
 
 test "context appends and slices use UTF-8 byte offsets" {
@@ -77,6 +171,29 @@ test "malformed and oversized frames recover at the next newline" {
     assert output.lines().len() == 6
     assert output.contains("frame exceeds")
     assert output.contains(r#"{"event":"result","id":"last","text":"2"}"#)
+}
+
+test "a request without a usable type ends under its ID" {
+    for request in [r#"{"id":"a"}"#, r#"{"id":"a","type":7}"#, r#"{"id":"a","type":"unknown"}"#] {
+        let lines = exchange(request)?.lines()
+        assert lines.len() == 3
+        assert lines[1].starts_with(r#"{"event":"error","id":"a","#)
+        assert lines[2] == r#"{"event":"done","id":"a","status":"error"}"#
+    }
+    for request in [r#"{"type":7}"#, r#"{"id":"","type":7}"#, r#"{"id":5,"type":"list_names"}"#] {
+        let lines = exchange(request)?.lines()
+        assert lines.len() == 2 && lines[1].starts_with(r#"{"event":"error","id":null,"#)
+    }
+}
+
+test "an interrupt with an invalid ID stops nothing" {
+    for id in [r#""""#, "7", "\"${"x".repeat(129)}\""] {
+        let interrupt = "{\"type\":\"interrupt\",\"id\":$id}"
+        for (cell, ending) in [("slow", r#"{"event":"result","id":"a","text":"0"}"#), ("ask", r#"{"event":"result","id":"a","text":"yes"}"#)] {
+            let output = exchange("{\"type\":\"execute\",\"id\":\"a\",\"code\":\"$cell\",\"args\":[1]}\n$interrupt\n$REPLY\n")?
+            assert output.contains(ending) && output.contains(r#"{"event":"error","id":null,"ename":"ProtocolError""#)
+        }
+    }
 }
 
 test "the host sees only the requested range and stale replies are ignored" {
@@ -152,12 +269,9 @@ test "a text result reaches the host but cannot be saved or folded" {
 
 test "a text result is limited to 64 KiB" {
     let session = Session.new()
-    provide { Example } {
-        for (size, fits) in [(MAX_TEXT, true), (MAX_TEXT + 1, false)] {
-            let _ = session.put("x".repeat(size), false)?
-            let cell = Cell { code: "text", args: [], fuel: 1, chunk: 0 }
-            assert (try session.execute(cell, .None)).is_ok() == fits
-        }
+    for (size, fits) in [(MAX_TEXT, true), (MAX_TEXT + 1, false)] {
+        let output = Output.Text(std.bytes.of_str("x".repeat(size)))
+        assert (try finish(mut session, output, 0, .None)).is_ok() == fits
     }
 }
 
@@ -174,4 +288,247 @@ test "the host decides how many requests a session makes" {
         let done = output.split("{\"event\":\"done\",\"id\":\"c$i\",\"status\":\"ok\"}\n")
         assert requests.len() == 2 && done.len() == 2
     }
+}
+
+const REPLY: str = r#"{"type":"host_reply","id":"host-1","data":{"status":"ok","result":"yes"}}"#
+
+test "a cell asks the host and continues with each answer" {
+    let output = exchange("""
+        {"type":"context","id":"a","text":"✓ \\"x\\""}
+        {"type":"execute","id":"b","code":"ask","args":[2]}
+        {"type":"host_reply","id":"host-1","data":{"status":"ok","result":"a\\nb"}}
+        {"type":"list_names","id":"early"}
+        {"type":"host_reply","id":"host-1","data":{"status":"ok","result":"stale"}}
+        {"type":"host_reply","id":"host-2","data":{"status":"ok","result":{"n":1}}}
+        {"type":"list_names","id":"c"}
+        """)?
+    assert output.lines().len() == 10
+    assert output.contains(r#"{"event":"host_request","id":"host-1","data":{"type":"rlm.ask","question":"question 1","text":"✓ \"x\""}}"#)
+    assert output.contains(r#"{"event":"host_request","id":"host-2","data":{"type":"rlm.ask","question":"question 2""#)
+    assert output.contains(r#""id":"early","ename":"RequestError","evalue":"waiting for host_reply""#)
+    assert output.contains(r#"{"event":"result","id":"b","text":"a\nb|{\"n\":1}"}"#)
+    assert output.split(r#"{"event":"done","id":"b","#).len() == 2
+    assert output.contains(r#"{"event":"done","id":"c","status":"ok""#)
+}
+
+test "a cell without a question does not reach the host" {
+    let output = exchange(r#"{"type":"execute","id":"a","code":"ask","args":[0]}"#)?
+    assert !output.contains("host_request")
+    assert output.contains(r#"{"event":"result","id":"a","text":""}"#)
+}
+
+test "a cell that waits for the host ends with one error" {
+    let ends = [
+        (r#"{"type":"host_reply","id":"host-1","data":{"status":"error"}}"#, "host rejected the request")
+        (REPLY.replace("\"ok\"", "\"error\",\"error\":\"16 questions used\""), "16 questions used")
+        (REPLY.replace("\"ok\"", "\"error\",\"error\":\"${"x".repeat(1025)}\""), "host rejected the request")
+        (REPLY.replace("\"ok\"", "\"error\",\"error\":{\"code\":429}"), "host rejected the request")
+        (REPLY.replace("\"ok\"", "\"error\",\"error\":\"${r"\u0041".repeat(1024)}\""), "A".repeat(1024))
+        (REPLY.replace("\"ok\"", "\"error\",\"error\":\"${r"\u0041".repeat(1025)}\""), "host rejected the request")
+        (r#"{"type":"interrupt","id":"a"}"#, "host wait cancelled")
+        (r#"{"type":"interrupt"}"#, "host wait cancelled")
+        (r#"{"type":"shutdown"}"#, "host wait cancelled")
+        ("", "host wait cancelled")
+        (REPLY.replace("yes", "broken"), "the cell is gone")
+        (REPLY.replace("yes", "x".repeat(65_536)), "reply exceeds 64 KiB")
+    ]
+    for (line, message) in ends {
+        let output = provide { std.sys.Clock.Test, Example, std.sys.Stdio.Capture, Paced } { talk("{\"type\":\"execute\",\"id\":\"a\",\"code\":\"ask\",\"args\":[1],\"save\":\"n\"}\n$line\n")? }
+        assert output.contains(message)
+        assert output.split(r#"{"event":"done","id":"a","status":"error"}"#).len() == 2
+    }
+}
+
+test "a malformed reply keeps the cell waiting" {
+    let output = exchange("{\"type\":\"execute\",\"id\":\"a\",\"code\":\"ask\",\"args\":[1]}\n{\"type\":\"host_reply\",\"id\":\"host-1\",\"data\":{\"status\":\"ok\"}}\n$REPLY\n")?
+    assert output.contains(r#"{"event":"error","id":null"#)
+    assert output.contains(r#"{"event":"result","id":"a","text":"yes"}"#)
+}
+
+/// Standard streams that break once a cell has asked the host.
+priv layer BrokenWrite: std.sys.Stdio needs { std.sys.Stdio } {
+    fn write_out(bytes: [u8]) fails { std.sys.IoError } {
+        if bytes.starts_with(b"{\"event\":\"host_request\"") { fail std.sys.io_of(std.os.EPIPE, "<stdout>") }
+        std.sys.Stdio.write_out(bytes)?
+    }
+    ..
+}
+
+priv layer BrokenRead: std.sys.Stdio needs { std.sys.Stdio } {
+    fn read_in_max(mut into: std.bytes.Bytes, max: u64) -> u64 fails { std.sys.IoError } {
+        let count = std.sys.Stdio.read_in_max(mut into, max)?
+        if count == 0 { fail std.sys.io_of(std.os.EPIPE, "<stdin>") }
+        count
+    }
+    ..
+}
+
+const ASKING: str = r#"{"type":"execute","id":"a","code":"ask","args":[1]}"#
+
+test "a broken stream still stops the waiting cell" {
+    provide { std.sys.Clock.Test, Example, std.sys.Stdio.Capture } {
+        std.sys.Stdio.Capture.feed_text("$ASKING\n")
+        provide { BrokenWrite } { assert (try serve()).is_err() }
+        assert Jobs.open() == 0
+        std.sys.Stdio.Capture.clear_stdout()
+        std.sys.Stdio.Capture.feed_text("$ASKING\n")
+        provide { BrokenRead } { assert (try serve()).is_err() }
+        assert Jobs.open() == 0
+        let output = std.sys.Stdio.Capture.stdout_text()?
+        assert output.contains("host_request") && output.contains("host wait cancelled")
+        assert output.split(r#"{"event":"done","id":"a","status":"error"}"#).len() == 2
+        std.sys.Stdio.Capture.clear_stdout()
+        std.sys.Stdio.Capture.feed_text("${ASKING.replace("ask", "endless")}\n")
+        provide { BrokenRead } { assert (try serve()).is_err() }
+        assert Jobs.open() == 0
+        let stopped = std.sys.Stdio.Capture.stdout_text()?
+        assert stopped.contains("cell stopped")
+        assert stopped.split(r#"{"event":"done","id":"a","status":"error"}"#).len() == 2
+    }
+}
+
+test "a question beyond the limits never reaches the host" {
+    let long = "x".repeat(MAX_TEXT + 1)
+    let output = exchange("{\"type\":\"context\",\"id\":\"c\",\"text\":\"$long\"}\n$ASKING\n")?
+    assert !output.contains("host_request")
+    assert output.contains("the question of the cell is outside the limits")
+    assert output.split(r#"{"event":"done","id":"a","status":"error"}"#).len() == 2
+    let empty = exchange(ASKING.replace("[1]", "[1,0]"))?
+    assert !empty.contains("host_request") && empty.contains("the question of the cell is outside the limits")
+    let fitting = exchange("{\"type\":\"context\",\"id\":\"c\",\"text\":\"${"x".repeat(MAX_TEXT)}\"}\n$ASKING\n$REPLY\n")?
+    assert fitting.contains(r#"{"event":"result","id":"a","text":"yes"}"#)
+}
+
+test "a computing cell stops at its time limit and keeps the session" {
+    let output = exchange("""
+        {"type":"context","id":"a","text":"abc"}
+        {"type":"execute","id":"b","code":"length","save":"n","timeout_ms":1}
+        {"type":"execute","id":"c","code":"endless","save":"n","timeout_ms":3600000}
+        {"type":"slice","id":"d","start":0,"end":"n"}
+        """)?
+    assert output.contains(r#"{"event":"error","id":"c","ename":"Timeout","evalue":"time limit reached","traceback":[]}"#)
+    assert output.split(r#"{"event":"done","id":"c","status":"error"}"#).len() == 2
+    assert output.contains(r#"{"event":"result","id":"d","text":"abc"}"#)
+    for limit in ["0", "3600001", "-1", "1.5", "\"5\"", "null"] {
+        assert exchange("{\"type\":\"execute\",\"id\":\"a\",\"code\":\"length\",\"timeout_ms\":$limit}")?.contains(r#""id":"a","status":"error""#)
+    }
+}
+
+/// The cell needs 3 ms for each of its three reports, the host an hour for each answer.
+test "the time limit counts computing but not the wait for the host" {
+    for (limit, fits) in [(9u64, true), (8, false)] {
+        let output = provide { std.sys.Clock.Test, Example, std.sys.Stdio.Capture, Paced } { talk("{\"type\":\"execute\",\"id\":\"a\",\"code\":\"ask\",\"args\":[2],\"timeout_ms\":$limit}\n$REPLY\n${REPLY.replace("host-1", "host-2")}\n")? }
+        assert output.contains(r#"{"event":"result","id":"a","text":"yes|yes"}"#) == fits
+        assert output.contains(r#""id":"a","ename":"Timeout""#) != fits
+    }
+}
+
+test "an interrupt overtakes waiting requests and stops the computing cell" {
+    for target in [r#","id":"b""#, r#","id":null"#, ""] {
+        let output = exchange("""
+            {"type":"context","id":"a","text":"abc"}
+            {"type":"execute","id":"b","code":"endless"}
+            {"type":"execute","id":"c","code":"slow"}
+            {"type":"interrupt","id":"other"}
+            {"type":"interrupt"$target}
+            {"type":"list_names","id":"d"}
+            """)?
+        let lines = output.lines()
+        assert lines[3] == r#"{"event":"error","id":"b","ename":"Interrupted","evalue":"cell stopped","traceback":[]}"#
+        assert lines[5] == r#"{"event":"result","id":"c","text":"3"}"#
+        assert lines[7].starts_with(r#"{"event":"done","id":"d","status":"ok""#)
+        assert lines.len() == 8
+    }
+}
+
+test "a computing cell finishes after the input has ended" {
+    let output = exchange("""
+        {"type":"context","id":"a","text":"abc"}
+        {"type":"execute","id":"b","code":"slow"}
+        """)?
+    assert output.contains(r#"{"event":"result","id":"b","text":"3"}"#)
+}
+
+test "input behind a computing cell is held back and then answered in order" {
+    let frame = "{\"type\":\"context\",\"id\":\"x\",\"text\":\"${"y".repeat(1_000_000)}\"}\n"
+    let output = exchange("{\"type\":\"execute\",\"id\":\"a\",\"code\":\"slow\"}\n${frame.repeat(6)}{\"type\":\"slice\",\"id\":\"z\",\"start\":0,\"end\":1}\n")?
+    let lines = output.lines()
+    assert lines.len() == 17
+    assert lines[1] == r#"{"event":"result","id":"a","text":"0"}"#
+    assert lines[15] == r#"{"event":"result","id":"z","text":"y"}"#
+}
+
+/// Deliver the first byte of each line apart from the rest.
+priv layer Split: std.sys.Stdio needs { std.sys.Stdio } {
+    fn read_in_max(mut into: std.bytes.Bytes, max: u64) -> u64 fails { std.sys.IoError } {
+        let count: u64 = 0
+        while count < max {
+            if std.sys.Stdio.read_in_max(mut into, 1)? == 0 { return count }
+            count += 1
+            let last = into.view_of()[into.len() - 1]
+            if last == '\n' || last == '{' && count == 1 { return count }
+        }
+        count
+    }
+    ..
+}
+
+test "an interrupt is seen behind 4 MiB or 65,536 lines" {
+    let envelope = r#"{"type":"context","id":"x","text":""}"#.len()
+    let frame = "{\"type\":\"context\",\"id\":\"x\",\"text\":\"${"y".repeat(MAX_FRAME - envelope - 1)}\"}\n"
+    assert frame.len() == MAX_FRAME
+    for before in [frame.repeat(4), "\n".repeat(65_536)] {
+        for end in ["\n", ""] {
+            let input = "{\"type\":\"execute\",\"id\":\"a\",\"code\":\"endless\",\"timeout_ms\":3600000}\n$before{\"type\":\"interrupt\"}$end"
+            let output = provide { std.sys.Clock.Test, Example, std.sys.Stdio.Capture, Split } { talk(input)? }
+            assert output.lines()[1] == r#"{"event":"error","id":"a","ename":"Interrupted","evalue":"cell stopped","traceback":[]}"#
+        }
+    }
+}
+
+/// Each read takes 5 ms.
+priv layer SlowRead: std.sys.Stdio needs { std.sys.Stdio, std.sys.Clock.TestControl } {
+    fn read_in_max(mut into: std.bytes.Bytes, max: u64) -> u64 fails { std.sys.IoError } {
+        std.sys.Clock.Test.advance(std.time.millis(5))
+        std.sys.Stdio.read_in_max(mut into, max)?
+    }
+    ..
+}
+
+test "the time limit also counts while the kernel reads other requests" {
+    for (limit, fits) in [(5u64, true), (4, false)] {
+        provide { std.sys.Clock.Test, Example, std.sys.Stdio.Capture } {
+            let slow = "{\"type\":\"execute\",\"id\":\"a\",\"code\":\"slow\",\"timeout_ms\":$limit}\n"
+            let output = provide { SlowRead } { talk(slow)? }
+            assert output.contains(r#"{"event":"result","id":"a","text":"0"}"#) == fits
+            assert output.contains(r#""id":"a","ename":"Timeout""#) != fits
+            let endless = "${slow.replace("slow", "endless")}{\"type\":\"interrupt\"}\n"
+            let late = provide { Paced, SlowRead } { talk(endless)? }
+            assert late.contains(r#""ename":"Interrupted""#) == fits
+            assert late.contains(r#""ename":"Timeout""#) != fits
+        }
+    }
+}
+
+test "a cell that dies while the host thinks ends its request" {
+    let output = exchange("{\"type\":\"execute\",\"id\":\"gone\",\"code\":\"dying\"}\n")?
+    assert output.contains("\"type\":\"rlm.ask\"")
+    assert output.contains("{\"event\":\"error\",\"id\":\"gone\",\"ename\":\"ProcessError\",\"evalue\":\"the cell process ended while it waited for the host\",\"traceback\":[]}\n{\"event\":\"done\",\"id\":\"gone\",\"status\":\"error\"}")
+}
+
+test "escaped text beyond a limit is refused before it is decoded" {
+    let escaped = "\\u0061"
+    let session = Session.new()
+    let name = "\"${escaped.repeat(65)}\""
+    let reason = try { let _ = session.resolve(std.json.Cursor.new(name))?; "none" } catch {
+        Error { message, .. } => message
+        std.json.Bad { .. } => "malformed"
+    }
+    assert reason == "unknown variable"
+    let fits = std.json.Cursor.new("\"${escaped.repeat(64)}\"")
+    assert bounded(fits, 64, "too long")? == "a".repeat(64)
+    let too_long: Option<str> = try bounded(std.json.Cursor.new(name), 64, "too long")
+    assert too_long.is_none()
+    let output = exchange("{\"type\":\"execute\",\"id\":\"big\",\"code\":\"${escaped.repeat(65_537)}\"}\n")?
+    assert output.contains("source exceeds 64 KiB")
 }

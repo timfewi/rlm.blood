@@ -96,12 +96,12 @@ request that is still pending then ends with an error and its own `done`.
 | --- | --- |
 | `context` | `text` replaces the context. Set `append` to true to extend it. Returns the byte count. Saved integers survive replacement. |
 | `slice` | `start` inclusive and `end` exclusive, each a byte offset or a saved name. Both must fall on UTF-8 boundaries. |
-| `execute` | `code` and optional `args`, `chunk`, `save`, `fuel`. A compile error or trap leaves the session usable. |
+| `execute` | `code` and optional `args`, `chunk`, `save`, `fuel`, `timeout_ms`. A compile error, trap or time limit leaves the session usable. The cell can call `ask`. |
 | `list_names` | Returns saved names on the `done` event. |
 | `spawn` | `name`, `question`, `start`, `end`. Sends the question and excerpt to the host as `rlm.run`. |
 | `collect` | `target` selects a child. Sends a nonblocking `rlm.collect` request. |
 | `host_reply` | Echo the `host_request` ID with `data.status` and, on success, `data.result`. Stale IDs are ignored. |
-| `interrupt` | Cancels a pending host wait by request ID or the current wait if omitted. Native execution is synchronous and bounded by fuel. |
+| `interrupt` | Stops the cell or the host wait with this request ID, or the current one if the ID is omitted or `null`. |
 
 For example, after loading the sample context, send the first error to a child.
 
@@ -117,6 +117,33 @@ for the first host request looks like this.
 ```
 
 The kernel returns the result as JSON text under the original ID `review`.
+A host refuses with another `status`, such as `"error"`, and can explain it in
+`data.error`, a text of at most 1 KiB that becomes the message of the error.
+
+### Ask from inside a cell
+
+A cell can put questions to the host with `ask(question: [u8], text: [u8]) -> [u8]`,
+for example once for each line that starts with `ERR`.
+
+```jsonl
+{"type":"execute","id":"judge","code":"fn main(ctx: [u8]) -> u64 {\n    let severe: u64 = 0\n    let pos: u64 = 0\n    while pos < ctx.len() {\n        let end = ctx.find_byte(pos, ctx.len(), 10)\n        let line: [u8] = ctx[pos..end]\n        if line.starts_with(b\"ERR\") {\n            let answer = ask(b\"Is this severe? Answer yes or no.\", line)\n            if answer == b\"yes\" { severe += 1 }\n        }\n        pos = end + 1\n    }\n    severe\n}"}
+```
+
+Each call sends a `host_request` of the type `rlm.ask` while `judge` is still open.
+The cell waits, so there is never more than one.
+
+```jsonl
+{"event":"host_request","id":"host-1","data":{"type":"rlm.ask","question":"Is this severe? Answer yes or no.","text":"ERR disk"}}
+{"type":"host_reply","id":"host-1","data":{"status":"ok","result":"yes"}}
+```
+
+`rlm.ask` expects the answer itself, unlike `rlm.run`, which may only confirm
+that a child has started. A JSON string arrives in the cell as its text and any
+other value as JSON. The question takes 1 to 2,048 bytes and the text at most
+64 KiB, both valid UTF-8. A refused question or an `interrupt` ends the cell with
+an error and keeps the context and all saved values. A cell that calls `ask`
+cannot define a function of that name.
+
 The host must enforce permissions, recursion depth and model budgets,
 including the number of requests per session.
 The kernel has no provider, shell, Python imports or disk snapshots.
@@ -131,10 +158,34 @@ The kernel has no provider, shell, Python imports or disk snapshots.
 | Chunks / arguments | 4,096 / 64 per cell |
 | Native stack limit / call depth | 8 MiB / 128 |
 | Fuel | Up to 20 billion per cell, further capped so that a cell executes about 500 billion bytes of machine code at most. Each entry consumes one unit, including each chunk. |
-| Host reply | 64 KiB |
+| Question / text of `ask` | 2 KiB / 64 KiB |
+| Time limit | `timeout_ms` from 1 to 3,600,000, none by default |
+| Host reply / its error text | 64 KiB / 1 KiB |
+
+### Stop a cell
+
+Each cell runs in its own process. Stopping it keeps the context and all saved
+values, so the session goes on with the next request.
+
+```jsonl
+{"type":"execute","id":"scan","code":"fn main() -> u64 {\n    while true {}\n    0\n}","timeout_ms":2000}
+{"type":"interrupt","id":"scan"}
+```
+
+After `timeout_ms` the cell ends with the error `Timeout`. The limit counts from
+the start of the cell and includes compilation. Waiting for an answer to `ask`
+does not count. An `interrupt` ends the cell at once with the error `Interrupted`
+and overtakes the lines that wait behind a computing cell, at least up to 4 MiB
+and 65,536 lines. All other requests, `shutdown` and the end of the input wait
+until the cell has ended. While a cell waits for an answer, the kernel refuses
+other requests at once, so an `interrupt` has nothing to overtake.
+
+If the process of a cell dies, for example because the system runs out of
+memory, the cell ends with the error `ProcessError`, also while it waits for an
+answer.
 
 Fuel bounds execution work, not time. The default allows a cell to split
 64 MiB into lines and words, which took under a second. An endless cell can
 run for half a minute or longer before `fuel_exhausted`. Set a lower `fuel` to
-stop sooner. Compilation and elapsed time need separate supervision. This
-kernel does not run the JIT certificate checker.
+stop sooner by work or `timeout_ms` to stop by time. This kernel does not run
+the JIT certificate checker.

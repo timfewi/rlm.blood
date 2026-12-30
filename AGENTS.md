@@ -9,7 +9,7 @@ before changing message formats.
 - `rlm/src/` owns session state, request validation, framing and host messages.
   Keep this package independent of the JIT so its tests run with a test engine.
 - `kernel/src/` implements the engine with jit-blood. Keep executable memory,
-  native calls and resource cleanup here.
+  the process of each cell, native calls and resource cleanup here.
 - `vendor/jit-blood` is a Git submodule pinned to a reviewed revision. Change
   the adapter in `kernel/` and contribute compiler changes upstream. Avoid
   editing files under `vendor/`.

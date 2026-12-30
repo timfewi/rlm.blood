@@ -19,10 +19,16 @@ fn main(ctx: [u8]) -> u64 {
 }
 """
 
-priv fn run(code: str, args: Vec<u64>, fuel: u64, chunk: u64, context: [u8]) -> str needs { rlm.Engine } fails { rlm.Error } {
-    match rlm.Engine.run(rlm.Cell { code: code.clone(), args: args.clone(), fuel, chunk }, context)? {
-        .Number(value) => "$value"
-        .Text(bytes) => std.text.from_utf8_slice(bytes) ?? fail rlm.invalid("not UTF-8")
+/// Run a cell to its end. The host answers each question with its size and the size of the text.
+priv fn outcome(code: str, args: Vec<u64>, fuel: u64, chunk: u64, context: [u8]) -> str needs { rlm.Engine } fails { rlm.Error } {
+    let job = rlm.Engine.start(rlm.Cell { code: code.clone(), args: args.clone(), fuel, chunk }, context)?
+    defer rlm.Engine.stop(job)
+    loop {
+        match rlm.Engine.next(job)? {
+            .Asked { question, text } => rlm.Engine.answer(job, std.bytes.of_str("${question.len()} ${text.len()};"))?
+            .Returned(.Number(value)) => return "$value"
+            .Returned(.Text(bytes)) => return std.text.from_utf8_slice(bytes) ?? fail rlm.invalid("not UTF-8")
+        }
     }
 }
 
@@ -35,11 +41,11 @@ priv fn refusal(outcome: Result<str, rlm.Error>) -> str {
 
 test "the default fuel splits the largest context into words" {
     provide { std.Unsafe } {
-        provide { jit_blood.Memory, jit_blood.Code } {
+        provide { System, jit_blood.Memory, jit_blood.Code } {
             provide { Native } {
                 let context = "ab cd e\n".repeat(rlm.MAX_CONTEXT / 8)
                 assert context.len() == rlm.MAX_CONTEXT
-                assert run(WORDS, [], rlm.MAX_FUEL, 0, std.bytes.of_str(context))? == "25165824"
+                assert outcome(WORDS, [], rlm.MAX_FUEL, 0, std.bytes.of_str(context))? == "25165824"
             }
         }
     }
@@ -47,10 +53,10 @@ test "the default fuel splits the largest context into words" {
 
 test "an endless cell runs out of the default fuel" {
     provide { std.Unsafe } {
-        provide { jit_blood.Memory, jit_blood.Code } {
+        provide { System, jit_blood.Memory, jit_blood.Code } {
             provide { Native } {
                 let code = "fn main() -> u64 {\n    while true {}\n    0\n}"
-                assert refusal(try run(code, [], rlm.MAX_FUEL, 0, [])) == "fuel_exhausted"
+                assert refusal(try outcome(code, [], rlm.MAX_FUEL, 0, [])) == "fuel_exhausted"
             }
         }
     }
@@ -58,12 +64,12 @@ test "an endless cell runs out of the default fuel" {
 
 test "every chunk draws on the same fuel" {
     provide { std.Unsafe } {
-        provide { jit_blood.Memory, jit_blood.Code } {
+        provide { System, jit_blood.Memory, jit_blood.Code } {
             provide { Native } {
                 let code = "fn main(ctx: [u8], n: u64) -> u64 { n + ctx.len() }"
                 let context = std.bytes.of_str("abcdef")
-                assert run(code, [0], 3, 2, context)? == "6"
-                assert refusal(try run(code, [0], 2, 2, context)) == "fuel_exhausted"
+                assert outcome(code, [0], 3, 2, context)? == "6"
+                assert refusal(try outcome(code, [0], 2, 2, context)) == "fuel_exhausted"
             }
         }
     }
@@ -71,12 +77,179 @@ test "every chunk draws on the same fuel" {
 
 test "main returns text or a number and nothing else" {
     provide { std.Unsafe } {
-        provide { jit_blood.Memory, jit_blood.Code } {
+        provide { System, jit_blood.Memory, jit_blood.Code } {
             provide { Native } {
                 let context = std.bytes.of_str("abcdef")
-                assert run("fn main(ctx: [u8]) -> [u8] { ctx[1..3] }", [], 10, 0, context)? == "bc"
-                assert refusal(try run("fn main(ctx: [u8], n: u64) -> [u8] { ctx }", [0], 10, 2, context)) == "a fold must return u64"
-                assert refusal(try run("fn main() -> bool { true }", [], 10, 0, context)) == "main must return u64 or [u8]"
+                assert outcome("fn main(ctx: [u8]) -> [u8] { ctx[1..3] }", [], 10, 0, context)? == "bc"
+                assert refusal(try outcome("fn main(ctx: [u8], n: u64) -> [u8] { ctx }", [0], 10, 2, context)) == "a fold must return u64"
+                assert refusal(try outcome("fn main() -> bool { true }", [], 10, 0, context)) == "main must return u64 or [u8]"
+            }
+        }
+    }
+}
+
+test "a cell asks the host in a loop" {
+    provide { std.Unsafe } {
+        provide { System, jit_blood.Memory, jit_blood.Code } {
+            provide { Native } {
+                let code = """
+                    fn main(ctx: [u8]) -> u64 {
+                        let long: u64 = 0
+                        let pos: u64 = 0
+                        while pos < ctx.len() {
+                            let end = ctx.find_byte(pos, ctx.len(), 10)
+                            let answer = ask(b"Long?", ctx[pos..end])
+                            if answer == b"5 4;" { long += 1 }
+                            pos = end + 1
+                        }
+                        long
+                    }
+                    """
+                let context = std.bytes.of_str("a\nabcd\nab\n✓x\n")
+                assert outcome(code, [], rlm.MAX_FUEL, 0, context)? == "2"
+                let last = "fn main(ctx: [u8]) -> [u8] { ask(ask(b\"q\", ctx), ctx[0..1]) }"
+                assert outcome(last, [], 100, 0, context)? == "5 1;"
+                let folded = "fn main(ctx: [u8], n: u64) -> u64 { n + ask(b\"q\", ctx).len() }"
+                assert outcome(folded, [0], 100, 7, std.bytes.of_str("0123456789"))? == "8"
+                assert outcome("fn main(ctx: [u8]) -> [u8] { ask(ctx, ctx) }", [], 9, 0, std.bytes.of_str("x".repeat(2048)))? == "2048 2048;"
+                let full = std.bytes.of_str("x".repeat(rlm.MAX_TEXT))
+                assert outcome("fn main(ctx: [u8]) -> [u8] { ask(b\"q\", ctx) }", [], 9, 0, full)? == "1 65536;"
+            }
+        }
+    }
+}
+
+test "ask refuses what the protocol cannot carry" {
+    provide { std.Unsafe } {
+        provide { System, jit_blood.Memory, jit_blood.Code } {
+            provide { Native } {
+                let question = "fn main(ctx: [u8]) -> [u8] { ask(ctx, ctx[0..0]) }"
+                let text = "fn main(ctx: [u8]) -> [u8] { ask(b\"q\", ctx) }"
+                let long = "ask needs a question of 1 to 2048 bytes"
+                assert refusal(try outcome(question, [], 9, 0, [])) == long
+                assert refusal(try outcome(question, [], 9, 0, std.bytes.of_str("x".repeat(2049)))) == long
+                assert refusal(try outcome(question, [], 9, 0, [255])) == "ask needs valid UTF-8"
+                assert refusal(try outcome(text, [], 9, 0, [255])) == "ask needs valid UTF-8"
+                assert refusal(try outcome(text, [], 9, 0, std.bytes.of_str("x".repeat(65_537)))) == "ask takes at most 64 KiB of text"
+                let own = "fn ask() -> u64 { 1 }\nfn main() -> u64 { ask() }"
+                assert refusal(try outcome(own, [], 9, 0, [])).ends_with("`ask` is also a function of the host")
+            }
+        }
+    }
+}
+
+test "stopping a cell leaves the context and the next cell intact" {
+    provide { std.Unsafe } {
+        provide { System, jit_blood.Memory, jit_blood.Code } {
+            provide { Native } {
+                let context = std.bytes.of_str("abc")
+                for code in ["fn main() -> u64 {\n    while true {}\n    0\n}", "fn main(ctx: [u8]) -> [u8] { ask(b\"q\", ctx) }"] {
+                    let job = rlm.Engine.start(rlm.Cell { code: code.clone(), args: [], fuel: rlm.MAX_FUEL, chunk: 0 }, context)?
+                    rlm.Engine.stop(job)
+                    assert (try System.kill(job.process, 0)).is_err()
+                    assert (try System.close(job.channel)).is_err()
+                }
+                assert outcome("fn main(ctx: [u8]) -> u64 { ctx.len() }", [], 9, 0, context)? == "3"
+            }
+        }
+    }
+}
+
+test "a cell process that dies is reported" {
+    provide { std.Unsafe } {
+        provide { System, jit_blood.Memory, jit_blood.Code } {
+            provide { Native } {
+                let job = rlm.Engine.start(rlm.Cell { code: "fn main() -> u64 {\n    while true {}\n    0\n}", args: [], fuel: rlm.MAX_FUEL, chunk: 0 }, [])?
+                defer rlm.Engine.stop(job)
+                let _ = System.kill(job.process, SIGKILL)?
+                let reason = try { let _ = rlm.Engine.next(job)?; "none" } catch { rlm.Error { kind, .. } => kind }
+                assert reason == "ProcessError"
+            }
+        }
+    }
+}
+
+test "a cell that dies during a question wakes the kernel" {
+    provide { std.Unsafe } {
+        provide { System, jit_blood.Memory, jit_blood.Code } {
+            provide { Native } {
+                let code = "fn main(ctx: [u8]) -> [u8] { ask(b\"q\", ctx) }"
+                let job = rlm.Engine.start(rlm.Cell { code, args: [], fuel: 9, chunk: 0 }, [])?
+                defer rlm.Engine.stop(job)
+                assert rlm.Engine.next(job)? is .Asked { .. }
+                assert rlm.Engine.wait(job, .Some(20_000_000), false)? is .Nothing
+                let _ = System.kill(job.process, SIGKILL)?
+                assert rlm.Engine.wait(job, .None, false)? is .Report
+            }
+        }
+    }
+}
+
+const ENDLESS: str = "fn main() -> u64 {\n    while true {}\n    0\n}"
+
+test "a wait for a computing cell ends with its time" {
+    provide { std.Unsafe } {
+        provide { System, jit_blood.Memory, jit_blood.Code } {
+            provide { Native } {
+                let job = rlm.Engine.start(rlm.Cell { code: ENDLESS, args: [], fuel: rlm.MAX_FUEL, chunk: 0 }, [])?
+                defer rlm.Engine.stop(job)
+                assert rlm.Engine.wait(job, .Some(20_000_000), false)? is .Nothing
+                assert rlm.Engine.wait(job, .Some(0), false)? is .Nothing
+                let quick = rlm.Engine.start(rlm.Cell { code: "fn main() -> u64 { 7 }", args: [], fuel: 9, chunk: 0 }, [])?
+                defer rlm.Engine.stop(quick)
+                assert rlm.Engine.wait(quick, .None, false)? is .Report
+                assert rlm.Engine.next(quick)? is .Returned(.Number(7))
+            }
+        }
+    }
+}
+
+const SIGSTOP: i32 = 19
+
+test "a suspended cell reaches its time limit and can be stopped" {
+    provide { std.Unsafe } {
+        provide { System, jit_blood.Memory, jit_blood.Code } {
+            provide { Native } {
+                let job = rlm.Engine.start(rlm.Cell { code: ENDLESS, args: [], fuel: rlm.MAX_FUEL, chunk: 0 }, [])?
+                let _ = System.kill(job.process, SIGSTOP)?
+                assert rlm.Engine.wait(job, .Some(20_000_000), false)? is .Nothing
+                rlm.Engine.stop(job)
+                assert (try System.kill(job.process, 0)).is_err()
+            }
+        }
+    }
+}
+
+test "a cell cannot stall the session with a part of a report" {
+    provide { std.Unsafe } {
+        provide { System } {
+            let ends: Vec<i32> = [0, 0]
+            let _ = System.socketpair(UNIX, PACKETS, 0, mut ends.items.slice_mut(0, 2))?
+            for part in ["", "q", "q\u{1}", "q\u{1}\u{0}"] {
+                let _ = System.send(ends[1], part, NO_SIGNAL)?
+                assert (try take(ends[0])).is_err()
+            }
+            let _ = System.send(ends[1], std.bytes.of_str("x".repeat(MAX_PACKET + 1)), NO_SIGNAL)?
+            assert (try take(ends[0])).is_err()
+            put(ends[1], QUESTION, "why", "text")?
+            let Packet { kind, head, tail } = take(ends[0])?
+            assert kind == QUESTION && text_of(head)? == "why" && text_of(tail)? == "text"
+            for end in ends { let _ = System.close(end)? }
+        }
+    }
+}
+
+test "cells are reaped even if the caller ignored their end" {
+    provide { std.Unsafe } {
+        provide { System, jit_blood.Memory, jit_blood.Code } {
+            provide { Native } {
+                let _ = System.signal(SIGCHLD, 1)
+                let job = rlm.Engine.start(rlm.Cell { code: "fn main() -> u64 { 7 }", args: [], fuel: 9, chunk: 0 }, [])?
+                let _ = rlm.Engine.next(job)?
+                assert System.kill(job.process, 0)? == 0
+                rlm.Engine.stop(job)
+                assert (try System.kill(job.process, 0)).is_err()
+                assert System.signal(SIGCHLD, DEFAULT_ACTION) == DEFAULT_ACTION
             }
         }
     }
