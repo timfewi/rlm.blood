@@ -1,8 +1,6 @@
 set shell := ["bash", "-euo", "pipefail", "-c"]
 set positional-arguments
 
-import? '.githooks/local.just'
-
 [private]
 default:
     @printf '%s  ·  just <recipe>\n' "${PWD##*/}"
