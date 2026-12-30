@@ -29,7 +29,8 @@ and private host data out of the guest. If isolation is unavailable, use the
 3. Read through the matching `done` before sending another request. Handle
    any `host_request` in the meantime. Use `result.text` only after
    `done.status` is `ok`. Numbers arrive as decimal strings.
-4. Finish with `{"type":"shutdown"}` or EOF. Both discard the session.
+4. Finish with `{"type":"shutdown"}` or EOF. Both discard the session. To
+   continue later, [take a snapshot](../../../README.md#continue-a-session-later) first.
    There is no separate shutdown acknowledgement.
 
 ## Extract the first error from a log
@@ -60,6 +61,12 @@ is missing, use the end of the document. For `slice` and `spawn`, check that
   context consumes no argument. In `args`, numbers are literal and strings
   resolve saved values. Only a successful cell updates `save`. Send
   `{"type":"list_names","id":"names"}` to read `done.names`.
+- `{"type":"snapshot","id":"store"}` returns all saved numbers as `done.values`.
+  In a new kernel, load the same document and send them back with
+  `{"type":"restore","id":"resume","values":{"start":"4"}}`. This replaces all
+  saved numbers. The kernel stores nothing itself and cannot tell whether the
+  document has changed. Compare it yourself, because old offsets would return
+  the wrong excerpt.
 
 ## Count across chunks
 
@@ -111,7 +118,7 @@ replies or the wait is cancelled.
 
 - Prime Agent protocol v3 support is partial. Prime still needs an adapter
   to select Blood, skip Python bootstrap and expose the extra requests.
-  There is no built-in provider, persistent session store or child scheduler.
+  There is no built-in provider or child scheduler, and the host stores snapshots.
 - Cells accept the [pinned JIT subset](../../../vendor/jit-blood/README.md#supported-language).
   There are no imports, shell commands, file or network access. A `[u8]`
   result is a part of the context, a literal or an answer of the host. A cell

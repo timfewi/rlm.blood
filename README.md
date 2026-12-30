@@ -95,6 +95,7 @@ Use a unique string ID of 1–128 bytes for each request. Send one request at
 a time. Results carry text, errors carry a name and message, and `done`
 completes the request. Invalid frames without a usable ID produce an error
 with a null ID. EOF or `shutdown` ends the session and discards all state.
+[Take a snapshot](#continue-a-session-later) first to continue later.
 `shutdown` and `interrupt` get no `done` of their own, even with an ID. A host
 request that is still pending then ends with an error and its own `done`.
 
@@ -104,6 +105,8 @@ request that is still pending then ends with an error and its own `done`.
 | `slice` | `start` inclusive and `end` exclusive, each a byte offset or a saved name. Both must fall on UTF-8 boundaries. |
 | `execute` | `code` and optional `args`, `chunk`, `save`, `fuel`, `timeout_ms`. A compile error, trap or time limit leaves the session usable. The cell can call `ask`. |
 | `list_names` | Returns saved names on the `done` event. |
+| `snapshot` | Returns all saved integers as `values` on the `done` event. |
+| `restore` | `values` from a snapshot replaces all saved integers. Returns their names on the `done` event. |
 | `spawn` | `name`, `question`, `start`, `end`. Sends the question and excerpt to the host as `rlm.run`. |
 | `collect` | `target` selects a child. Sends a nonblocking `rlm.collect` request. |
 | `host_reply` | Echo the `host_request` ID with `data.status` and, on success, `data.result`. Stale IDs are ignored. |
@@ -152,7 +155,34 @@ cannot define a function of that name.
 
 The host must enforce permissions, recursion depth and model budgets,
 including the number of requests per session.
-The kernel has no provider, shell, Python imports or disk snapshots.
+The kernel has no provider, shell or Python imports, and it never writes to disk.
+
+### Continue a session later
+
+A session consists of the context and the saved integers. The host already has
+the context, so it only needs the integers to continue in a new kernel, for
+example after a restart.
+
+```jsonl
+{"type":"snapshot","id":"store"}
+{"event":"done","id":"store","status":"ok","values":{"errors":"2","start":"3"}}
+```
+
+Store `values` next to the document. In the new session, load the same document
+with `context` and send the values back.
+
+```jsonl
+{"type":"restore","id":"resume","values":{"errors":"2","start":"3"}}
+{"event":"done","id":"resume","status":"ok","names":["errors","start"]}
+```
+
+`restore` replaces all saved integers. If one name or value is invalid, it
+changes nothing. The values are decimal text, because many JSON libraries round
+large numbers. The kernel cannot tell whether the document is still the same.
+Saved byte offsets are wrong if it has changed.
+
+Unlike Prime's requests of the same name, these take no `path`. The kernel has
+no access to files, so it refuses one.
 
 ## Limits
 

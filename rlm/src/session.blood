@@ -7,6 +7,7 @@ pub const MAX_TEXT: u64 = 65_536
 pub const MAX_QUESTION: u64 = 2048
 pub const MAX_SOURCE: u64 = 65_536
 pub const MAX_NAME: u64 = 64
+pub const MAX_VALUES: u64 = 256
 pub const MAX_ID: u64 = 128
 pub const MAX_FUEL: u64 = 20_000_000_000
 pub const MAX_CHUNKS: u64 = 4096
@@ -106,6 +107,33 @@ pub fn Session.names(s: Session) -> Vec<str> {
 }
 
 const NAME_RANGE: str = "expected a name of 1 to 64 bytes"
+const VALUE_FORM: str = "expected each value as the decimal text of a u64"
+
+/// All saved values as a JSON object. They are text, because many JSON libraries round large numbers.
+pub fn Session.snapshot(s: Session) -> str {
+    let members: Vec<str> = []
+    s.values.for_each { name, value => members.push("${std.json.encode(name)}:\"$value\"") }
+    "{${std.text.join(members, ",")}}"
+}
+
+/// Replace all saved values with those of a snapshot. If one is invalid, nothing changes.
+pub fn Session.restore(mut s: Session, snapshot: std.json.Cursor) fails { Error, std.json.Bad } {
+    let values: Map<str, u64> = Map.new()
+    let cursor = snapshot
+    loop {
+        let .Some(member) = cursor.next_field()? else { break }
+        if values.len() == MAX_VALUES { fail invalid("variable limit reached") }
+        if member.key_raw.len() > 6 * MAX_NAME { fail invalid(NAME_RANGE) }
+        let name = member.key_str()?
+        if name.is_empty() || name.len() > MAX_NAME { fail invalid(NAME_RANGE) }
+        if values.contains(name) { fail invalid("duplicate name") }
+        if member.value.kind()? != .Str { fail invalid(VALUE_FORM) }
+        let text = bounded(member.value, 20, VALUE_FORM)?
+        let value = std.num.parse_u64(text) catch { std.Malformed { .. } | std.Overflow { .. } => fail invalid(VALUE_FORM) }
+        values.insert(move name, value)
+    }
+    s.values = move values
+}
 
 /// Check the limits of a cell before the engine starts it.
 priv fn admit(s: Session, cell: Cell, save: Option<str>) fails { Error } {
@@ -119,7 +147,7 @@ priv fn admit(s: Session, cell: Cell, save: Option<str>) fails { Error } {
     }
     if save is .Some(name) {
         if name.is_empty() || name.len() > MAX_NAME { fail invalid(NAME_RANGE) }
-        if s.values.len() >= 256 && !s.values.contains(name) { fail invalid("variable limit reached") }
+        if s.values.len() >= MAX_VALUES && !s.values.contains(name) { fail invalid("variable limit reached") }
     }
 }
 
