@@ -37,6 +37,11 @@ priv fn done(id: str, status: str) -> str {
     "{\"event\":\"done\",\"id\":${quote(id)},\"status\":\"$status\"}\n"
 }
 
+/// End a request and add one field, given as JSON.
+priv fn done_with(id: str, field: str, value: str) -> str {
+    "{\"event\":\"done\",\"id\":${quote(id)},\"status\":\"ok\",\"$field\":$value}\n"
+}
+
 priv fn result(id: str, text: str) -> str {
     "{\"event\":\"result\",\"id\":${quote(id)},\"text\":${quote(text)}}\n${done(id, "ok")}"
 }
@@ -195,7 +200,16 @@ priv fn Kernel.handle(mut k: Kernel, id: str, op: str, request: std.json.Cursor)
     }
     if op == "list_names" {
         fields(request, ["type", "id"])?
-        return "{\"event\":\"done\",\"id\":${quote(id)},\"status\":\"ok\",\"names\":${std.json.encode(k.session.names())}}\n"
+        return done_with(id, "names", std.json.encode(k.session.names()))
+    }
+    if op == "snapshot" {
+        fields(request, ["type", "id"])?
+        return done_with(id, "values", k.session.snapshot())
+    }
+    if op == "restore" {
+        fields(request, ["type", "id", "values"])?
+        k.session.restore(request.field("values")?)?
+        return done_with(id, "names", std.json.encode(k.session.names()))
     }
     if op == "spawn" {
         fields(request, ["type", "id", "name", "question", "start", "end"])?

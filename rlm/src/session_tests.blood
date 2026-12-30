@@ -251,6 +251,109 @@ test "a saved scalar can select an excerpt without exposing other bytes" {
     assert output.contains(r#""id":"overflow","status":"error""#)
 }
 
+test "a new session goes on with the snapshot of another" {
+    let first = exchange("""
+        {"type":"execute","id":"a","code":"identity","args":[18446744073709551615],"save":"größe \\"1\\""}
+        {"type":"execute","id":"b","code":"identity","args":[3],"save":"stop"}
+        {"type":"snapshot","id":"keep"}
+        """)?
+    let start = "{\"event\":\"done\",\"id\":\"keep\",\"status\":\"ok\",\"values\":"
+    let values = first[first.find(start)? + start.len()..first.len() - 2].clone()
+    assert values == r#"{"größe \"1\"":"18446744073709551615","stop":"3"}"#
+    let second = exchange("""
+        {"type":"execute","id":"old","code":"identity","args":[7],"save":"old"}
+        {"type":"restore","id":"back","values":$values}
+        {"type":"context","id":"text","text":"abcdef"}
+        {"type":"slice","id":"quote","start":0,"end":"stop"}
+        {"type":"execute","id":"large","code":"identity","args":["größe \\"1\\""]}
+        {"type":"slice","id":"gone","start":0,"end":"old"}
+        {"type":"snapshot","id":"again"}
+        """)?
+    assert second.contains(r#"{"event":"done","id":"back","status":"ok","names":["größe \"1\"","stop"]}"#)
+    assert second.contains(r#""id":"quote","text":"abc""#)
+    assert second.contains(r#""id":"large","text":"18446744073709551615""#)
+    assert second.contains(r#""id":"gone","status":"error""#)
+    assert second.ends_with("\"values\":$values}\n")
+}
+
+/// The events of one request in their order.
+priv fn events_of(output: str, id: str) -> Vec<str> {
+    let events: Vec<str> = []
+    for line in output.lines() {
+        for event in ["error", "result", "done"] {
+            if line.starts_with("{\"event\":\"$event\",\"id\":\"$id\"") { events.push(event.clone()) }
+        }
+    }
+    events
+}
+
+test "an invalid snapshot changes no saved value" {
+    let long = "n".repeat(MAX_NAME + 1)
+    // Short enough to be decoded, but too long afterwards.
+    let escaped = "${"n".repeat(MAX_NAME)}\\u0061"
+    let refused = [
+        r#"{"new":"1","n":2}"#
+        r#"{"new":"1","n":"18446744073709551616"}"#
+        r#"{"new":"1","n":"-1"}"#
+        r#"{"new":"1","n":""}"#
+        r#"{"new":"1","n":null}"#
+        r#"{"new":"1","\u006eew":"2"}"#
+        r#"{"new":"1","":"2"}"#
+        "{\"new\":\"1\",\"$long\":\"2\"}"
+        "{\"new\":\"1\",\"$escaped\":\"2\"}"
+        r#"{"new":"1","n":"00000000000000000001\u0031"}"#
+        r#"["new"]"#
+        r#""new""#
+    ]
+    for values in refused {
+        let output = exchange("""
+            {"type":"execute","id":"a","code":"identity","args":[5],"save":"n"}
+            {"type":"restore","id":"bad","values":$values}
+            {"type":"snapshot","id":"kept"}
+            """)?
+        assert events_of(output, "bad") == ["error", "done"]
+        assert output.contains(r#"{"event":"done","id":"bad","status":"error"}"#)
+        assert output.ends_with("{\"event\":\"done\",\"id\":\"kept\",\"status\":\"ok\",\"values\":{\"n\":\"5\"}}\n")
+    }
+}
+
+test "the longest name and value fit in their longest JSON form" {
+    let letter = r"\u0061"
+    let zero = r"\u0030"
+    let output = exchange("""
+        {"type":"restore","id":"fits","values":{"${letter.repeat(MAX_NAME)}":"${zero.repeat(20)}"}}
+        {"type":"restore","id":"name","values":{"${letter.repeat(MAX_NAME + 1)}":"1"}}
+        {"type":"restore","id":"value","values":{"n":"${zero.repeat(21)}"}}
+        {"type":"snapshot","id":"kept"}
+        """)?
+    assert output.contains(r#""id":"fits","status":"ok""#)
+    for id in ["name", "value"] { assert events_of(output, id) == ["error", "done"] }
+    assert output.ends_with("\"values\":{\"${"a".repeat(MAX_NAME)}\":\"0\"}}\n")
+}
+
+test "a snapshot holds up to 256 values and never a path" {
+    let members: Vec<str> = []
+    for i in 0..MAX_VALUES { members.push("\"$i\":\"$i\"") }
+    let full = std.text.join(members, ",")
+    let output = exchange("""
+        {"type":"restore","id":"full","values":{$full}}
+        {"type":"restore","id":"more","values":{$full,"more":"1"}}
+        {"type":"execute","id":"extra","code":"identity","args":[1],"save":"extra"}
+        {"type":"snapshot","id":"path","path":"/tmp/session"}
+        {"type":"restore","id":"file","values":{"0":"1"},"path":"/tmp/session"}
+        {"type":"snapshot","id":"kept"}
+        {"type":"restore","id":"empty","values":{}}
+        {"type":"snapshot","id":"none"}
+        """)?
+    for id in ["more", "extra", "path", "file"] {
+        assert events_of(output, id) == ["error", "done"]
+        assert output.contains("\"id\":\"$id\",\"status\":\"error\"")
+    }
+    assert output.contains("\"id\":\"kept\",\"status\":\"ok\",\"values\":{$full}}")
+    assert output.contains(r#""id":"empty","status":"ok","names":[]}"#)
+    assert output.contains(r#""id":"none","status":"ok","values":{}}"#)
+}
+
 test "a text result reaches the host but cannot be saved or folded" {
     let output = exchange("""
         {"type":"context","id":"a","text":"✓ \\"x\\""}

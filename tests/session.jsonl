@@ -34,4 +34,7 @@
 {"type":"execute","id":"stopped","code":"fn main() -> u64 {\n    while true {}\n    0\n}","timeout_ms":50,"save":"errors"}
 {"type":"slice","id":"after","start":0,"end":2}
 {"type":"list_names","id":"kept"}
+{"type":"snapshot","id":"store"}
+{"type":"restore","id":"resume","values":{"stop":"2"}}
+{"type":"slice","id":"resumed","start":0,"end":"stop"}
 {"type":"shutdown"}

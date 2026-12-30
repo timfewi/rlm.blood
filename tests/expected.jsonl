@@ -64,3 +64,7 @@
 {"event":"result","id":"after","text":"ok"}
 {"event":"done","id":"after","status":"ok"}
 {"event":"done","id":"kept","status":"ok","names":["errors","start","stop"]}
+{"event":"done","id":"store","status":"ok","values":{"errors":"2","start":"4","stop":"12"}}
+{"event":"done","id":"resume","status":"ok","names":["stop"]}
+{"event":"result","id":"resumed","text":"ok"}
+{"event":"done","id":"resumed","status":"ok"}
