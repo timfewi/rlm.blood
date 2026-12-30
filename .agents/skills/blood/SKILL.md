@@ -10,7 +10,7 @@ Use `nix develop` at the repository root. Check `blood --version` against the pi
 Use `blood guide effects` for service wiring, `blood guide packages` for dependencies
 and `blood show --docs NAME` for the installed standard library.
 
-Run `just test` while iterating and `just check` before handoff. For native changes
-prepare the JIT dependency as described in the README and run `just build`.
+Run `just test` while iterating and `just check` before handoff. Run
+`just setup` once to check out the JIT submodule. For native changes run `just build`.
 Execute unfamiliar cells only in a disposable, offline VM. Keep raw context and
 model credentials out of fixtures and error reports.

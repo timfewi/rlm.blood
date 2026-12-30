@@ -10,16 +10,16 @@ before changing message formats.
   Keep this package independent of the JIT so its tests run with a test engine.
 - `kernel/src/` implements the engine with jit-blood. Keep executable memory,
   native calls and resource cleanup here.
-- `scripts/prepare.sh` builds a local workspace from a reviewed JIT checkout.
-  Change the adapter here and contribute compiler changes upstream. Avoid
-  editing generated files under `vendor/`.
+- `vendor/jit-blood` is a Git submodule pinned to a reviewed revision. Change
+  the adapter in `kernel/` and contribute compiler changes upstream. Avoid
+  editing files under `vendor/`.
 
 ## Development
 
 Enter `nix develop` or install the Blood version pinned in `flake.nix` and
 Clang. See `.agents/skills/blood/SKILL.md` for language references.
 Run `just test` while iterating and `just check` before submitting a patch.
-For native changes, prepare the workspace and run `just build` as well.
+Run `just setup` once after cloning. For native changes, run `just build` as well.
 
 ## Invariants
 

@@ -1,38 +1,58 @@
-set shell := ["bash", "-eu", "-o", "pipefail", "-c"]
+set shell := ["bash", "-euo", "pipefail", "-c"]
 set positional-arguments
 
+import? '.githooks/local.just'
+
+[private]
 default:
-    @just --list
+    @printf '%s  ·  just <recipe>\n' "${PWD##*/}"
+    @just --list --unsorted --list-heading ''
 
-# Copy the library from a reviewed jit-blood checkout.
-prepare checkout:
-    @bash scripts/prepare.sh "$1"
+# ── Development ───────────────────────────────────────────────────────────────
 
-# The session library can be tested before preparing the native workspace.
-test *args:
-    @if [[ -f workspace.blood ]]; then blood --frozen test rlm "$@"; else cd rlm && blood --frozen test "$@"; fi
+# Check out the pinned jit-blood revision; run once after cloning.
+[group('Development')]
+setup:
+    @git submodule update --init vendor/jit-blood
 
-check:
-    @if [[ ! -f workspace.blood ]]; then cd rlm; fi; blood --frozen check && blood --frozen lint
-    @just test
-
-build:
-    @test -f workspace.blood || { echo "Run just prepare /path/to/jit-blood first" >&2; exit 1; }
-    @mkdir -p build
-    blood --frozen build rlm_kernel.main -o build/rlm-blood
-
-# Run only in an environment suitable for the cells being evaluated.
+# Run the kernel on stdin; use an isolated environment for untrusted cells.
+[group('Development')]
 start: build
     @build/rlm-blood
 
-# Run the synthetic transcript and check every event.
-smoke: build
-    @build/rlm-blood < tests/session.jsonl | diff -u tests/expected.jsonl -
+# Run session library tests; accepts filters such as -k TEXT.
+[group('Development')]
+test *args:
+    @blood --frozen test rlm "$@"
 
-verify: check smoke
+# Build the native kernel as build/rlm-blood.
+[group('Development')]
+build:
+    @mkdir -p build
+    @blood --frozen build rlm_kernel.main -o build/rlm-blood
 
+# ── Checks ────────────────────────────────────────────────────────────────────
+
+# Check and lint the workspace, then test the session library.
+[group('Checks')]
+check:
+    @blood --frozen check
+    @blood --frozen lint
+    @just test
+
+# Check the formatting of the Justfile, flake and Biome configuration.
+[group('Checks')]
 fmt-check:
     @just --unstable --fmt --check
     @nixfmt --check flake.nix
-    @shfmt -ln bash -i 2 -d scripts/prepare.sh
     @biome format biome.json
+
+# Run the synthetic transcript and compare every event.
+[group('Checks')]
+smoke: build
+    @build/rlm-blood < tests/session.jsonl | diff -u tests/expected.jsonl -
+
+# Include formatting, the native build, the transcript and the flake.
+[group('Checks')]
+verify: check fmt-check smoke
+    @nix flake check --no-write-lock-file .

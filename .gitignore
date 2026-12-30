@@ -6,5 +6,3 @@ result
 result-*
 __pycache__/
 /build/
-/vendor/
-/workspace.blood

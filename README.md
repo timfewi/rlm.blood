@@ -14,24 +14,34 @@ to select the kernel, skip the Python bootstrap and expose the Blood requests.
 
 Use `nix develop` on Linux x86-64, or install [Blood 0.0.26](https://github.com/anomalyco/blood/releases/tag/v0.0.26),
 Clang 16 or newer, Bash and Just. The session tests supply a deterministic
-engine and simulated host replies. They require no credentials or JIT checkout.
+engine and simulated host replies. They require no credentials and never run
+native code. The workspace includes jit-blood as a Git submodule, so check it
+out once with `just setup`.
 
 ```sh
 nix develop
+just setup
 just check
 ```
 
 ## Build the native kernel
 
-This step requires a separate, reviewed jit-blood checkout containing
-`jit/package.blood` and the scalar `Loaded.run` API. A public revision is
-not pinned yet. Preparation copies the library sources to `vendor/jit/`
-and creates `workspace.blood`. Both are local build inputs. To change
-versions, move both aside and prepare again.
+The kernel compiles cells with [jit-blood](https://github.com/timfewi/jit-blood).
+The submodule in `vendor/jit-blood` pins its revision, because Blood refuses
+packages with raw memory access from outside the workspace. The jit-blood
+README lists the [supported language](https://github.com/timfewi/jit-blood#supported-language).
 
 ```sh
-just prepare /path/to/jit-blood
 just build
+```
+
+To move to the latest `main`, update the submodule, review its changes and
+repeat the checks before committing the new revision.
+
+```sh
+git submodule update --remote vendor/jit-blood
+git diff --submodule=log
+just check build
 ```
 
 **Isolation:** The kernel runs native code in its own process and does not
