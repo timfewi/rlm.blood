@@ -2,7 +2,7 @@
 {"type":"execute","id":"count","code":"fn main(ctx: [u8], total: u64) -> u64 {\n    let n = total\n    for i in 0..ctx.len() {\n        if ctx[i] == 'E' { n += 1 }\n    }\n    n\n}","args":[0],"chunk":4,"save":"errors"}
 {"type":"execute","id":"trap","code":"fn main(ctx: [u8]) -> u64 { ctx[100].to_u64() }","save":"errors"}
 {"type":"execute","id":"double","code":"fn main(n: u64) -> u64 { n * 2 }","args":["errors"]}
-{"type":"execute","id":"loop","code":"fn main() -> u64 { loop {} }","fuel":20}
+{"type":"execute","id":"loop","code":"fn main() -> u64 {\n    while true {}\n    0\n}","fuel":20}
 {"type":"execute","id":"bad","code":"fn main("}
 {"type":"execute","id":"budget","code":"fn main(ctx: [u8], n: u64) -> u64 { n + ctx.len() }","args":[0],"chunk":4,"fuel":3}
 {"type":"list_names","id":"names"}

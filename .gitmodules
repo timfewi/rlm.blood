@@ -1,0 +1,4 @@
+[submodule "vendor/jit-blood"]
+	path = vendor/jit-blood
+	url = https://github.com/timfewi/jit-blood.git
+	branch = main
