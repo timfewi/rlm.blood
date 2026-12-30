@@ -22,7 +22,8 @@ For running a session or integrating a host, see the
 Enter `nix develop` or install the Blood version pinned in `flake.nix` and
 Clang. See `.agents/skills/blood/SKILL.md` for language references.
 Run `just test` while iterating and `just check` before submitting a patch.
-Run `just setup` once after cloning. For native changes, run `just build` as well.
+Run `just setup` once after cloning. For native changes, run `just test-kernel`
+and `just build` as well.
 
 ## Invariants
 

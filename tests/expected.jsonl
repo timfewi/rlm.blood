@@ -36,3 +36,15 @@
 {"event":"done","id":"find-miss","status":"ok"}
 {"event":"result","id":"end-miss","text":"2"}
 {"event":"done","id":"end-miss","status":"ok"}
+{"event":"result","id":"lines-2","text":"12"}
+{"event":"done","id":"lines-2","status":"ok"}
+{"event":"result","id":"first","text":"✓ one"}
+{"event":"done","id":"first","status":"ok"}
+{"event":"error","id":"split","ename":"RequestError","evalue":"text result is not valid UTF-8","traceback":[]}
+{"event":"done","id":"split","status":"error"}
+{"event":"error","id":"saved","ename":"RequestError","evalue":"only a u64 result can be saved","traceback":[]}
+{"event":"done","id":"saved","status":"error"}
+{"event":"error","id":"folded","ename":"RequestError","evalue":"a fold must return u64","traceback":[]}
+{"event":"done","id":"folded","status":"error"}
+{"event":"error","id":"bool","ename":"RequestError","evalue":"main must return u64 or [u8]","traceback":[]}
+{"event":"done","id":"bool","status":"error"}

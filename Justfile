@@ -23,6 +23,11 @@ start: build
 test *args:
     @blood --frozen test rlm "$@"
 
+# Run native cells through the kernel, including a 64 MiB scan.
+[group('Development')]
+test-kernel *args:
+    @blood --frozen test rlm_kernel "$@"
+
 # Build the native kernel as build/rlm-blood.
 [group('Development')]
 build:
@@ -50,7 +55,7 @@ fmt-check:
 smoke: build
     @build/rlm-blood < tests/session.jsonl | diff -u tests/expected.jsonl -
 
-# Include formatting, the native build, the transcript and the flake.
+# Include formatting, native tests, the transcript and the flake.
 [group('Checks')]
-verify: check fmt-check smoke
+verify: check fmt-check test-kernel smoke
     @nix flake check --no-write-lock-file .
