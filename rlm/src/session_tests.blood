@@ -2,11 +2,19 @@ namespace rlm
 
 /// Exercise the protocol without executable memory or a model provider.
 priv layer Example: Engine {
-    fn run(cell: Cell, context: [u8]) -> u64 fails { Error } {
-        if cell.code == "length" { return context.len() }
-        if cell.code == "identity" && cell.args.len() == 1 { return cell.args[0] }
+    fn run(cell: Cell, context: [u8]) -> Output fails { Error } {
+        if cell.code == "length" { return .Number(context.len()) }
+        if cell.code == "identity" && cell.args.len() == 1 { return .Number(cell.args[0]) }
+        if cell.code == "text" { return .Text(std.bytes.Bytes.into_vec(copy_of(context))) }
+        if cell.code == "invalid" { return .Text([255]) }
         fail invalid("cell failed")
     }
+}
+
+priv fn copy_of(bytes: [u8]) -> std.bytes.Bytes {
+    let copy = std.bytes.Bytes.new()
+    copy.push_bytes(bytes)
+    copy
 }
 
 priv fn exchange(input: str) -> str fails { std.sys.IoError, std.Malformed } {
@@ -49,7 +57,7 @@ test "a rejected cell cannot replace a saved value" {
 test "fold and input limits are checked before execution" {
     let output = exchange("""
         {"type":"execute","id":"a","code":"length","chunk":1}
-        {"type":"execute","id":"b","code":"length","fuel":100000001}
+        {"type":"execute","id":"b","code":"length","fuel":20000000001}
         {"type":"execute","id":"c","code":"identity","args":["missing"]}
         {"type":"execute","id":"d","code":"length","code":"length"}
         {"type":"execute","id":"e","code":"length","extra":false}
@@ -124,4 +132,46 @@ test "a saved scalar can select an excerpt without exposing other bytes" {
     assert output.contains(r#""id":"quote","text":"abc""#)
     assert !output.contains("def")
     assert output.contains(r#""id":"overflow","status":"error""#)
+}
+
+test "a text result reaches the host but cannot be saved or folded" {
+    let output = exchange("""
+        {"type":"context","id":"a","text":"✓ \\"x\\""}
+        {"type":"execute","id":"b","code":"text"}
+        {"type":"execute","id":"c","code":"text","save":"n"}
+        {"type":"execute","id":"d","code":"text","args":[0],"chunk":9}
+        {"type":"execute","id":"e","code":"invalid"}
+        {"type":"list_names","id":"f"}
+        """)?
+    assert output.contains(r#"{"event":"result","id":"b","text":"✓ \"x\""}"#)
+    assert output.contains("only a u64 result can be saved")
+    assert output.contains("a fold must return u64")
+    assert output.contains("not valid UTF-8")
+    assert output.contains(r#""names":[]"#)
+}
+
+test "a text result is limited to 64 KiB" {
+    let session = Session.new()
+    provide { Example } {
+        for (size, fits) in [(MAX_TEXT, true), (MAX_TEXT + 1, false)] {
+            let _ = session.put("x".repeat(size), false)?
+            let cell = Cell { code: "text", args: [], fuel: 1, chunk: 0 }
+            assert (try session.execute(cell, .None)).is_ok() == fits
+        }
+    }
+}
+
+test "the host decides how many requests a session makes" {
+    let text: str = ""
+    for i in 1..=100 {
+        text.push("{\"type\":\"collect\",\"id\":\"c$i\",\"target\":\"reader\"}\n")
+        text.push("{\"type\":\"host_reply\",\"id\":\"host-$i\",\"data\":{\"status\":\"ok\",\"result\":{}}}\n")
+    }
+    let output = exchange(text)?
+    assert output.lines().len() == 301
+    for i in 1..=100 {
+        let requests = output.split("{\"event\":\"host_request\",\"id\":\"host-$i\",")
+        let done = output.split("{\"event\":\"done\",\"id\":\"c$i\",\"status\":\"ok\"}\n")
+        assert requests.len() == 2 && done.len() == 2
+    }
 }

@@ -18,4 +18,10 @@
 {"type":"context","id":"clean","text":"ok"}
 {"type":"execute","id":"find-miss","code":"fn main(ctx: [u8]) -> u64 { ctx.find(0, ctx.len(), b\"ERR \") }"}
 {"type":"execute","id":"end-miss","code":"fn main(ctx: [u8], pos: u64) -> u64 { ctx.find_byte(pos, ctx.len(), 10) }","args":[0]}
+{"type":"context","id":"lines-2","text":"✓ one\ntwo\n"}
+{"type":"execute","id":"first","code":"fn main(ctx: [u8]) -> [u8] { ctx[0..ctx.find_byte(0, ctx.len(), 10)] }"}
+{"type":"execute","id":"split","code":"fn main(ctx: [u8]) -> [u8] { ctx[0..1] }"}
+{"type":"execute","id":"saved","code":"fn main(ctx: [u8]) -> [u8] { ctx[0..ctx.find_byte(0, ctx.len(), 10)] }","save":"start"}
+{"type":"execute","id":"folded","code":"fn main(ctx: [u8], n: u64) -> [u8] { ctx }","args":[0],"chunk":4}
+{"type":"execute","id":"bool","code":"fn main() -> bool { true }"}
 {"type":"shutdown"}

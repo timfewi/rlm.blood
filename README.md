@@ -64,7 +64,7 @@ per line on stdin. The kernel writes events to stdout.
 ```
 
 The first cell counts the two bytes equal to `E`. The second returns `4`.
-Each cell needs a `main` function returning `u64`. Numbers in `args` are
+Each cell needs a `main` function returning `u64` or `[u8]`. Numbers in `args` are
 literal arguments. Strings refer to previously saved integers. An optional
 `[u8]` parameter receives the context without consuming an argument.
 
@@ -74,6 +74,14 @@ replaces that argument for the next chunk. The empty context runs once.
 Chunks may split characters or lines. Use a whole-context scan for patterns
 that span boundaries. Only a successful final result updates `save`.
 
+A `[u8]` result arrives as the `text` of the `result` event. It must be valid
+UTF-8 of at most 64 KiB and cannot be saved or used with `chunk`. For example,
+this cell returns the first line.
+
+```jsonl
+{"type":"execute","id":"first","code":"fn main(ctx: [u8]) -> [u8] { ctx[0..ctx.find_byte(0, ctx.len(), 10)] }"}
+```
+
 ## Protocol
 
 The handshake is `{"event":"ready","protocol":3,"language":"blood"}`.
@@ -81,6 +89,8 @@ Use a unique string ID of 1–128 bytes for each request. Send one request at
 a time. Results carry text, errors carry a name and message, and `done`
 completes the request. Invalid frames without a usable ID produce an error
 with a null ID. EOF or `shutdown` ends the session and discards all state.
+`shutdown` and `interrupt` get no `done` of their own, even with an ID. A host
+request that is still pending then ends with an error and its own `done`.
 
 | Request | Fields and behavior |
 | --- | --- |
@@ -107,7 +117,8 @@ for the first host request looks like this.
 ```
 
 The kernel returns the result as JSON text under the original ID `review`.
-The host must enforce permissions, recursion depth and model budgets.
+The host must enforce permissions, recursion depth and model budgets,
+including the number of requests per session.
 The kernel has no provider, shell, Python imports or disk snapshots.
 
 ## Limits
@@ -115,12 +126,15 @@ The kernel has no provider, shell, Python imports or disk snapshots.
 | Resource | Limit |
 | --- | --- |
 | Frame / accumulated context | 1 MiB / 64 MiB |
-| Source / excerpt | 64 KiB / 4 KiB |
+| Source / excerpt / text result | 64 KiB / 4 KiB / 64 KiB |
 | Saved integers / name | 256 / 64 bytes |
 | Chunks / arguments | 4,096 / 64 per cell |
 | Native stack limit / call depth | 8 MiB / 128 |
-| Fuel | Up to 100 million per cell, further capped by image size. Each entry consumes one unit, including each chunk. |
-| Host requests / result | 64 per session / 64 KiB |
+| Fuel | Up to 20 billion per cell, further capped so that a cell executes about 500 billion bytes of machine code at most. Each entry consumes one unit, including each chunk. |
+| Host reply | 64 KiB |
 
-Fuel bounds execution work. Compilation and elapsed time need separate
-supervision. This kernel does not run the JIT certificate checker.
+Fuel bounds execution work, not time. The default allows a cell to split
+64 MiB into lines and words, which took under a second. An endless cell can
+run for half a minute or longer before `fuel_exhausted`. Set a lower `fuel` to
+stop sooner. Compilation and elapsed time need separate supervision. This
+kernel does not run the JIT certificate checker.

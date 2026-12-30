@@ -54,7 +54,9 @@ is missing, use the end of the document. For `slice` and `spawn`, check that
   boundaries and set `"append":true` after the first frame. Keep each encoded
   frame within 1 MiB and the accumulated context within 64 MiB. Recompute
   offsets after replacement because saved numbers survive.
-- Each `execute` needs a complete `main` returning `u64`. The optional `[u8]`
+- Each `execute` needs a complete `main` returning `u64` or `[u8]`. A `[u8]`
+  result arrives as `result.text`. It must be UTF-8 of at most 64 KiB and
+  cannot be saved or used with `chunk`. The optional `[u8]`
   context consumes no argument. In `args`, numbers are literal and strings
   resolve saved values. Only a successful cell updates `save`. Send
   `{"type":"list_names","id":"names"}` to read `done.names`.
@@ -93,7 +95,7 @@ replies or the wait is cancelled.
   Decode the JSON in `result.text` once `ask` completes. Stale host IDs are ignored.
 - To poll, send `{"type":"collect","id":"poll","target":"reader"}`.
   Handle the new `rlm.collect` host request the same way. Its timeout is zero.
-  Each spawn or poll uses one of 64 host requests per session.
+  The kernel does not limit the number of requests. The host owns that budget.
 - To abandon a pending wait, use its original request ID. For example,
   `{"type":"interrupt","id":"ask"}` cancels a pending spawn, while a pending
   collect here uses `poll`. The host manages the child separately.
@@ -104,11 +106,12 @@ replies or the wait is cancelled.
   to select Blood, skip Python bootstrap and expose the extra requests.
   There is no built-in provider, persistent session store or child scheduler.
 - Cells accept the [pinned JIT subset](../../../vendor/jit-blood/README.md#supported-language).
-  There are no imports, shell commands, file or network access, or arbitrary
-  text results from `main`. Save scalar offsets and use `slice` for text.
+  There are no imports, shell commands, file or network access. A `[u8]`
+  result is a part of the context or a literal. A cell cannot build new text.
 - Native execution is synchronous. `interrupt` cannot stop a running cell.
-  Set `fuel` on `execute` to limit work across all chunks (at most 100 million
-  units, further capped by image size). Compilation and wall time need separate limits.
+  Set `fuel` on `execute` to limit work across all chunks (at most 20 billion
+  units, further capped by image size). With the default, an endless cell can run
+  for half a minute or longer. Compilation and wall time need separate limits.
   The kernel provides no sandbox and does not run the JIT certificate checker.
 - On `error`, inspect `ename` and `evalue`. For an identified request, read
   its `done` with status `error`. Correct a `SourceError` or narrow a scan

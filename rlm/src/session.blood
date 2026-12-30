@@ -3,8 +3,9 @@ namespace rlm
 pub const MAX_FRAME: u64 = 1_048_576
 pub const MAX_CONTEXT: u64 = 67_108_864
 pub const MAX_EXCERPT: u64 = 4096
+pub const MAX_TEXT: u64 = 65_536
 pub const MAX_SOURCE: u64 = 65_536
-pub const MAX_FUEL: u64 = 100_000_000
+pub const MAX_FUEL: u64 = 20_000_000_000
 pub const MAX_CHUNKS: u64 = 4096
 
 @derive(Show)
@@ -26,8 +27,11 @@ pub struct Cell {
     pub chunk: u64
 }
 
+/// What `main` returned. Only numbers can be saved or carried across chunks.
+pub enum Output { Number(u64), Text(Vec<u8>) }
+
 pub service Engine {
-    fn run(cell: Cell, context: [u8]) -> u64 fails { Error }
+    fn run(cell: Cell, context: [u8]) -> Output fails { Error }
 }
 
 pub struct Session {
@@ -68,7 +72,7 @@ pub fn Session.names(s: Session) -> Vec<str> {
     names
 }
 
-pub fn Session.execute(mut s: Session, cell: Cell, save: Option<str>) -> u64 needs { Engine } fails { Error } {
+pub fn Session.execute(mut s: Session, cell: Cell, save: Option<str>) -> str needs { Engine } fails { Error } {
     if cell.code.len() > MAX_SOURCE { fail invalid("source exceeds 64 KiB") }
     if cell.fuel > MAX_FUEL { fail invalid("fuel exceeds the cell limit") }
     if cell.chunk > 0 {
@@ -81,7 +85,16 @@ pub fn Session.execute(mut s: Session, cell: Cell, save: Option<str>) -> u64 nee
         if name.is_empty() || name.len() > 64 { fail invalid("expected a name of 1 to 64 bytes") }
         if s.values.len() >= 256 && !s.values.contains(name) { fail invalid("variable limit reached") }
     }
-    let result = Engine.run(cell, s.context.view_of())?
-    if save is .Some(name) { s.values.insert(name.clone(), result) }
-    result
+    match Engine.run(cell, s.context.view_of())? {
+        .Number(value) => {
+            if save is .Some(name) { s.values.insert(name.clone(), value) }
+            "$value"
+        }
+        .Text(bytes) => {
+            if save is .Some(_) { fail invalid("only a u64 result can be saved") }
+            if cell.chunk > 0 { fail invalid("a fold must return u64") }
+            if bytes.len() > MAX_TEXT { fail invalid("text result exceeds 64 KiB") }
+            std.text.from_utf8_slice(bytes) ?? fail invalid("text result is not valid UTF-8")
+        }
+    }
 }

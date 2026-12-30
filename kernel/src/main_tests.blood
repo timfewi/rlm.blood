@@ -1,0 +1,83 @@
+namespace rlm_kernel
+
+const WORDS: str = """
+fn main(ctx: [u8]) -> u64 {
+    let words: u64 = 0
+    let pos: u64 = 0
+    while pos < ctx.len() {
+        let end = ctx.find_byte(pos, ctx.len(), 10)
+        let line: [u8] = ctx[pos..end]
+        let inside = false
+        for i in 0..line.len() {
+            let space = std.bytes.is_space(line[i])
+            if !space && !inside { words += 1 }
+            inside = !space
+        }
+        pos = end + 1
+    }
+    words
+}
+"""
+
+priv fn run(code: str, args: Vec<u64>, fuel: u64, chunk: u64, context: [u8]) -> str needs { rlm.Engine } fails { rlm.Error } {
+    match rlm.Engine.run(rlm.Cell { code: code.clone(), args: args.clone(), fuel, chunk }, context)? {
+        .Number(value) => "$value"
+        .Text(bytes) => std.text.from_utf8_slice(bytes) ?? fail rlm.invalid("not UTF-8")
+    }
+}
+
+priv fn refusal(outcome: Result<str, rlm.Error>) -> str {
+    match outcome {
+        .Ok(_) => "ok"
+        .Err(error) => error.message.clone()
+    }
+}
+
+test "the default fuel splits the largest context into words" {
+    provide { std.Unsafe } {
+        provide { jit_blood.Memory, jit_blood.Code } {
+            provide { Native } {
+                let context = "ab cd e\n".repeat(rlm.MAX_CONTEXT / 8)
+                assert context.len() == rlm.MAX_CONTEXT
+                assert run(WORDS, [], rlm.MAX_FUEL, 0, std.bytes.of_str(context))? == "25165824"
+            }
+        }
+    }
+}
+
+test "an endless cell runs out of the default fuel" {
+    provide { std.Unsafe } {
+        provide { jit_blood.Memory, jit_blood.Code } {
+            provide { Native } {
+                let code = "fn main() -> u64 {\n    while true {}\n    0\n}"
+                assert refusal(try run(code, [], rlm.MAX_FUEL, 0, [])) == "fuel_exhausted"
+            }
+        }
+    }
+}
+
+test "every chunk draws on the same fuel" {
+    provide { std.Unsafe } {
+        provide { jit_blood.Memory, jit_blood.Code } {
+            provide { Native } {
+                let code = "fn main(ctx: [u8], n: u64) -> u64 { n + ctx.len() }"
+                let context = std.bytes.of_str("abcdef")
+                assert run(code, [0], 3, 2, context)? == "6"
+                assert refusal(try run(code, [0], 2, 2, context)) == "fuel_exhausted"
+            }
+        }
+    }
+}
+
+test "main returns text or a number and nothing else" {
+    provide { std.Unsafe } {
+        provide { jit_blood.Memory, jit_blood.Code } {
+            provide { Native } {
+                let context = std.bytes.of_str("abcdef")
+                assert run("fn main(ctx: [u8]) -> [u8] { ctx[1..3] }", [], 10, 0, context)? == "bc"
+                assert refusal(try run("fn main(ctx: [u8], n: u64) -> [u8] { ctx }", [0], 10, 2, context)) == "a fold must return u64"
+                assert refusal(try run("fn main() -> bool { true }", [], 10, 0, context)) == "main must return u64 or [u8]"
+            }
+        }
+    }
+}
