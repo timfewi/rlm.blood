@@ -20,3 +20,19 @@
 {"event":"host_request","id":"host-2","data":{"type":"rlm.collect","targets":["review"],"timeout_ms":0}}
 {"event":"result","id":"read","text":"{\"results\":[{\"text\":\"ERR\"}]}"}
 {"event":"done","id":"read","status":"ok"}
+{"event":"result","id":"log","text":"16"}
+{"event":"done","id":"log","status":"ok"}
+{"event":"result","id":"find","text":"4"}
+{"event":"done","id":"find","status":"ok"}
+{"event":"result","id":"end","text":"12"}
+{"event":"done","id":"end","status":"ok"}
+{"event":"result","id":"quote","text":"ERR disk"}
+{"event":"done","id":"quote","status":"ok"}
+{"event":"result","id":"lines","text":"3"}
+{"event":"done","id":"lines","status":"ok"}
+{"event":"result","id":"clean","text":"2"}
+{"event":"done","id":"clean","status":"ok"}
+{"event":"result","id":"find-miss","text":"2"}
+{"event":"done","id":"find-miss","status":"ok"}
+{"event":"result","id":"end-miss","text":"2"}
+{"event":"done","id":"end-miss","status":"ok"}
