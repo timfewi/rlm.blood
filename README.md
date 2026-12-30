@@ -44,9 +44,15 @@ git diff --submodule=log
 just check build
 ```
 
-**Isolation:** The kernel runs native code in its own process and does not
-provide a security sandbox. Run it in an offline disposable VM with external
-memory and time limits before accepting untrusted input. Keep credentials
+**Isolation:** The kernel gives up access to files, networks and other programs
+before it reads the first request. Each cell runs in its own process, which can
+only talk to the kernel and use its own memory. Linux enforces both with seccomp
+filters and ends a cell that tries anything else. Files and connections that the
+host left open are closed at the start, except for the three standard streams.
+All this needs Linux 5.9 or newer with seccomp, otherwise the kernel refuses to
+start. The filters do not limit memory and do not protect against
+bugs in Linux itself or against timing attacks. So run untrusted input in an
+offline disposable VM with external memory and time limits, and keep credentials
 and private data out of the guest. The example uses synthetic data only.
 
 Inside the isolated environment, `just smoke` compares the [complete

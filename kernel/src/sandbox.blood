@@ -1,0 +1,179 @@
+namespace rlm_kernel
+
+/// Two seccomp filters. The kernel gives up files, networks and other programs before it reads
+/// the first request. A cell keeps its channel and its memory. Both only list what is allowed.
+const LOAD: u64 = 0x20
+const AND: u64 = 0x54
+const JUMP_EQUAL: u64 = 0x15
+const RETURN: u64 = 0x06
+
+const ALLOW: u64 = 0x7FFF_0000
+const KILL: u64 = 0x8000_0000
+/// The call fails with `EPERM`.
+const REFUSE: u64 = 0x0005_0001
+
+/// Offsets in `struct seccomp_data`.
+const NUMBER_OFFSET: u64 = 0
+const MACHINE_OFFSET: u64 = 4
+const X86_64: u64 = 0xC000_003E
+
+const SET_SECCOMP: i32 = 22
+const FILTER_MODE: u64 = 2
+const NO_NEW_PRIVILEGES: i32 = 38
+
+const EXECUTE: u64 = 4
+const WRITE: u64 = 2
+const ANONYMOUS: u64 = 0x20
+/// The bits that say whether a mapping is private or shared.
+const SHARING: u64 = 0x0F
+const PRIVATE_ANONYMOUS: i32 = 0x22
+const DONT_NEED: u64 = 4
+/// `fork` of the C library: `SIGCHLD | CLONE_CHILD_CLEARTID | CLONE_CHILD_SETTID`
+const FORK_FLAGS: u64 = 0x120_0011
+
+/// System calls of Linux on x86-64.
+const READ: u64 = 0
+const WRITE_BYTES: u64 = 1
+const CLOSE: u64 = 3
+const POLL: u64 = 7
+const MMAP: u64 = 9
+const MPROTECT: u64 = 10
+const MUNMAP: u64 = 11
+const BRK: u64 = 12
+const SIGACTION: u64 = 13
+const SIGPROCMASK: u64 = 14
+const SIGRETURN: u64 = 15
+const WRITEV: u64 = 20
+const MREMAP: u64 = 25
+const MADVISE: u64 = 28
+const GETPID: u64 = 39
+const SENDTO: u64 = 44
+const RECVFROM: u64 = 45
+const SOCKETPAIR: u64 = 53
+const CLONE: u64 = 56
+const EXIT: u64 = 60
+const WAIT4: u64 = 61
+const KILL_PROCESS: u64 = 62
+const GETPPID: u64 = 110
+const SIGALTSTACK: u64 = 131
+const PRCTL: u64 = 157
+const FUTEX: u64 = 202
+const RESTART_SYSCALL: u64 = 219
+const CLOCK_GETTIME: u64 = 228
+const EXIT_GROUP: u64 = 231
+const SET_ROBUST_LIST: u64 = 273
+
+/// Holds if the bits of `mask` in 4 bytes of the call have this value.
+@derive(Copy)
+priv struct Condition { offset: u64, mask: u64, value: u64 }
+
+/// The lower half of argument `i`, which is all the kernel looks at for a descriptor or flags.
+priv fn low(i: u64, mask: u64, value: u64) -> Condition { Condition { offset: 16 + 8 * i, mask, value } }
+
+priv fn is_descriptor(descriptor: i32) -> Condition { low(0, 0xFFFF_FFFF, descriptor.to_u64()) }
+
+priv fn is_null(i: u64) -> Vec<Condition> {
+    [low(i, 0xFFFF_FFFF, 0), Condition { offset: 20 + 8 * i, mask: 0xFFFF_FFFF, value: 0 }]
+}
+
+/// One instruction as the kernel lays it out: code, both jumps and the constant.
+priv fn instruction(code: u64, unequal: u64, constant: u64) -> u64 { code | (unequal << 24) | (constant << 32) }
+
+priv struct Filter { code: Vec<u64> }
+
+priv fn new_filter() -> Filter {
+    Filter { code: [
+        instruction(LOAD, 0, MACHINE_OFFSET)
+        instruction(JUMP_EQUAL | (1 << 16), 0, X86_64)
+        instruction(RETURN, 0, KILL)
+    ] }
+}
+
+/// Allow the system call `number` if all conditions hold.
+priv fn allow(mut filter: Filter, number: u64, conditions: Vec<Condition>) {
+    let rest = 3 * conditions.len() + 1
+    filter.code.push(instruction(LOAD, 0, NUMBER_OFFSET))
+    filter.code.push(instruction(JUMP_EQUAL, rest, number))
+    for condition in conditions {
+        rest -= 3
+        filter.code.push(instruction(LOAD, 0, condition.offset))
+        filter.code.push(instruction(AND, 0, condition.mask))
+        filter.code.push(instruction(JUMP_EQUAL, rest, condition.value))
+    }
+    filter.code.push(instruction(RETURN, 0, ALLOW))
+}
+
+/// Changes to the address space of the process itself, and its end. New memory is private and
+/// belongs to no file. No memory is writable and executable at once.
+priv fn allow_basics(mut filter: Filter) {
+    allow(mut filter, MMAP, [low(2, EXECUTE, 0), low(3, SHARING | ANONYMOUS, PRIVATE_ANONYMOUS.to_u64())])
+    allow(mut filter, MPROTECT, [low(2, EXECUTE, 0)])
+    allow(mut filter, MPROTECT, [low(2, WRITE, 0)])
+    // Give pages back. Other advice can reach beyond the process if it runs as root.
+    allow(mut filter, MADVISE, [low(2, 0xFFFF_FFFF, DONT_NEED)])
+    for number in [MUNMAP, BRK, MREMAP, EXIT, EXIT_GROUP] { allow(mut filter, number, []) }
+}
+
+/// What the kernel needs to serve a session: its three standard streams, its cells and time.
+priv fn kernel_filter() -> Filter {
+    let filter = new_filter()
+    allow_basics(mut filter)
+    allow(mut filter, READ, [is_descriptor(0)])
+    for descriptor in [1i32, 2] {
+        allow(mut filter, WRITE_BYTES, [is_descriptor(descriptor)])
+        allow(mut filter, WRITEV, [is_descriptor(descriptor)])
+    }
+    for number in [SENDTO, RECVFROM] { allow(mut filter, number, is_null(4)) }
+    allow(mut filter, SOCKETPAIR, [low(0, 0xFFFF_FFFF, UNIX.to_u64())])
+    allow(mut filter, CLONE, [low(0, 0xFFFF_FFFF, FORK_FLAGS)])
+    allow(mut filter, KILL_PROCESS, [low(1, 0xFFFF_FFFF, SIGKILL.to_u64())])
+    for (option, value) in [(DIE_WITH_PARENT, SIGKILL.to_u64()), (SET_SECCOMP, FILTER_MODE), (NO_NEW_PRIVILEGES, 1)] {
+        allow(mut filter, PRCTL, [low(0, 0xFFFF_FFFF, option.to_u64()), low(1, 0xFFFF_FFFF, value)])
+    }
+    let plain: Vec<u64> = [
+        CLOSE, POLL, WAIT4, GETPID, GETPPID, SIGACTION, SIGPROCMASK, SIGRETURN, SIGALTSTACK
+        FUTEX, CLOCK_GETTIME, RESTART_SYSCALL, SET_ROBUST_LIST
+    ]
+    for number in plain { allow(mut filter, number, []) }
+    filter.code.push(instruction(RETURN, 0, REFUSE))
+    filter
+}
+
+/// A cell talks to the kernel over its channel and does nothing else.
+priv fn cell_filter(channel: i32) -> Filter {
+    let filter = new_filter()
+    allow_basics(mut filter)
+    for number in [SENDTO, RECVFROM] {
+        let conditions = is_null(4)
+        conditions.push(is_descriptor(channel))
+        allow(mut filter, number, conditions)
+    }
+    filter.code.push(instruction(RETURN, 0, KILL))
+    filter
+}
+
+/// Keep only the three standard streams of what the program that started the kernel left open,
+/// then give up everything that the session does not need.
+priv fn confine_session() needs { System, jit_blood.Memory, std.Unsafe } fails { std.os.Errno } {
+    let _ = System.close_range(3, std.u32.MAX, 0)?
+    confine(kernel_filter())?
+}
+
+const FILTER_BYTES: u64 = 8192
+
+/// Apply a filter to this process and every later child. It cannot be removed.
+priv fn confine(filter: Filter) needs { System, jit_blood.Memory, std.Unsafe } fails { std.os.Errno } {
+    let count = filter.code.len()
+    if 16 + 8 * count > FILTER_BYTES { fail std.os.Errno { code: std.os.EINVAL } }
+    let page = jit_blood.Memory.map(0, FILTER_BYTES, WRITE.to_i32(), PRIVATE_ANONYMOUS, -1, 0)?.to_u64()
+    defer discard(page)
+    // `struct sock_fprog`: the number of instructions and their address.
+    let program = std.ffi.MutPtr.from_raw<u64>(page)
+    program.write(count)
+    program.write_at(1, page + 16)
+    for i in 0..count { program.write_at(2 + i, filter.code[i]) }
+    let _ = System.prctl(NO_NEW_PRIVILEGES, 1, 0, 0, 0)?
+    let _ = System.prctl(SET_SECCOMP, FILTER_MODE, page, 0, 0)?
+}
+
+priv fn discard(page: u64) needs { jit_blood.Memory } { let _ = jit_blood.Memory.unmap(page, FILTER_BYTES) ?? 0 }

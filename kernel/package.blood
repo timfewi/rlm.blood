@@ -1,10 +1,10 @@
 Package {
     name: "rlm_kernel"
-    version: "0.1.2"
+    version: "0.1.3"
     src: "src"
     entry: "rlm_kernel.main"
     ffi: Ffi {
-        symbols: ["poll", "socketpair", "fork", "waitpid", "kill", "signal", "getppid", "getpid", "prctl", "close", "send", "recv", "_exit"]
+        symbols: ["poll", "socketpair", "fork", "waitpid", "kill", "signal", "getppid", "getpid", "prctl", "close", "close_range", "send", "recv", "_exit", "syscall"]
     }
     deps: [
         Dep { name: "rlm" }

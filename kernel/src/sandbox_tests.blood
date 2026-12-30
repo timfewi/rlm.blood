@@ -1,0 +1,329 @@
+namespace rlm_kernel
+
+/// One system call by its number, to try what the C library would not offer.
+priv extern service Raw {
+    fn call(number: i64, a: u64, b: u64, c: u64, d: u64, e: u64, f: u64) -> i64 fails { std.os.Errno } = "syscall"
+    fn set_option(number: i64, socket: i64, level: i64, option: i64, mut value: i32, size: u64) -> i64 fails { std.os.Errno } = "syscall"
+}
+
+const OPEN_AT: i64 = 257
+const SOCKET: i64 = 41
+const CONNECT: i64 = 42
+const RUN_PROGRAM: i64 = 59
+const TRACE: i64 = 101
+const HERE: u64 = 0xFFFF_FF9C
+/// Above every process number of Linux.
+const NOBODY: u64 = 0x7FFF_FFFF
+/// Marks the numbers of the x32 interface, which share the architecture of the normal ones.
+const X32: i64 = 0x4000_0000
+
+/// The wait status of a process that a filter ended with `SIGSYS`.
+const KILLED: i32 = 31
+
+/// Make one system call behind a filter in a child. Its sixth argument is zero. The tests choose
+/// arguments that do no harm if a filter lets the call through by mistake. Returns the error
+/// number of the call, zero if it went through, or `KILLED`.
+priv fn attempt(filter: Filter, number: i64, a: u64, b: u64, c: u64, d: u64, e: u64) -> i32 needs { System, Raw, jit_blood.Memory, std.Unsafe } fails { std.os.Errno } {
+    let process = System.fork()?
+    if process == 0 {
+        confine(filter) catch { std.os.Errno { .. } => System.leave(100) }
+        let outcome = try Raw.call(number, a, b, c, d, e, 0)
+        System.leave(if outcome is .Err(error) { error.code } else { 0 })
+    }
+    let status: i32 = 0
+    let _ = System.waitpid(process, mut status, 0)?
+    if status % 128 != 0 { status % 128 } else { status / 256 }
+}
+
+test "a cell can only use its channel and its memory" {
+    provide { std.Unsafe } {
+        provide { System, Raw, jit_blood.Memory } {
+            let ends: Vec<i32> = [0, 0]
+            let _ = System.socketpair(UNIX, PACKETS, 0, mut ends.items.slice_mut(0, 2))?
+            let channel = ends[0].to_u64()
+            let other = ends[1].to_u64()
+            let filter = cell_filter(ends[0])
+            assert attempt(filter, SENDTO.to_i64(), channel, 0, 0, 0, 0)? == 0
+            assert attempt(filter, MMAP.to_i64(), 0, 4096, 3, 0x22, 0)? == 0
+            assert attempt(filter, SENDTO.to_i64(), other, 0, 0, 0, 0)? == KILLED
+            assert attempt(filter, SENDTO.to_i64(), channel, 0, 0, 0, 1)? == KILLED
+            assert attempt(filter, RECVFROM.to_i64(), channel, 0, 0, 0x40, 0)? == std.os.EAGAIN
+            assert attempt(filter, RECVFROM.to_i64(), channel, 0, 0, 0x40, 1)? == KILLED
+            assert attempt(filter, RECVFROM.to_i64(), channel, 0, 0, 0x40, 1 << 32)? == KILLED
+            assert attempt(filter, RECVFROM.to_i64(), other, 0, 0, 0, 0)? == KILLED
+            assert attempt(filter, X32 + SENDTO.to_i64(), channel, 0, 0, 0, 0)? == KILLED
+            assert attempt(filter, OPEN_AT, HERE, 0, 0, 0, 0)? == KILLED
+            assert attempt(filter, READ.to_i64(), 0, 0, 0, 0, 0)? == KILLED
+            assert attempt(filter, WRITE_BYTES.to_i64(), 1, 0, 0, 0, 0)? == KILLED
+            assert attempt(filter, SOCKET, 1, 1, 0, 0, 0)? == KILLED
+            assert attempt(filter, RUN_PROGRAM, 0, 0, 0, 0, 0)? == KILLED
+            assert attempt(filter, CLONE.to_i64(), 17, 0, 0, 0, 0)? == KILLED
+            assert attempt(filter, KILL_PROCESS.to_i64(), NOBODY, 0, 0, 0, 0)? == KILLED
+            assert attempt(filter, PRCTL.to_i64(), 38, 1, 0, 0, 0)? == KILLED
+            for end in ends { let _ = System.close(end)? }
+        }
+    }
+}
+
+test "both filters allow only private memory of the process itself" {
+    provide { std.Unsafe } {
+        provide { System, Raw, jit_blood.Memory } {
+            let page = jit_blood.Memory.map(0, 4096, 3, PRIVATE_ANONYMOUS, -1, 0)?.to_u64()
+            for filter in [cell_filter(3), kernel_filter()] {
+                let refused = if filter.code.len() == cell_filter(3).code.len() { KILLED } else { std.os.EPERM }
+                assert attempt(filter, MPROTECT.to_i64(), page, 4096, 5, 0, 0)? == 0
+                assert attempt(filter, MPROTECT.to_i64(), page, 4096, 7, 0, 0)? == refused
+                assert attempt(filter, MMAP.to_i64(), 0, 4096, 7, 0x22, 0)? == refused
+                assert attempt(filter, MMAP.to_i64(), 0, 4096, 1, 2, 0)? == refused
+                assert attempt(filter, MMAP.to_i64(), 0, 4096, 3, 0x21, 0)? == refused
+                assert attempt(filter, MMAP.to_i64(), 0, 4096, 3, 0x23, 0)? == refused
+                assert attempt(filter, MADVISE.to_i64(), page, 4096, 4, 0, 0)? == 0
+                for advice in [0u64, 8, 12, 100, 101] {
+                    assert attempt(filter, MADVISE.to_i64(), page, 0, advice, 0, 0)? == refused
+                }
+            }
+            let _ = jit_blood.Memory.unmap(page, 4096)?
+        }
+    }
+}
+
+test "the kernel cannot open files, networks or programs" {
+    provide { std.Unsafe } {
+        provide { System, Raw, jit_blood.Memory } {
+            let filter = kernel_filter()
+            assert attempt(filter, GETPID.to_i64(), 0, 0, 0, 0, 0)? == 0
+            assert attempt(filter, OPEN_AT, HERE, 0, 0, 0, 0)? == std.os.EPERM
+            assert attempt(filter, SOCKET, 2, 1, 0, 0, 0)? == std.os.EPERM
+            assert attempt(filter, SOCKETPAIR.to_i64(), 2, 1, 0, 0, 0)? == std.os.EPERM
+            assert attempt(filter, CONNECT, 3, 0, 0, 0, 0)? == std.os.EPERM
+            assert attempt(filter, RUN_PROGRAM, 0, 0, 0, 0, 0)? == std.os.EPERM
+            assert attempt(filter, TRACE, 0, 0, 0, 0, 0)? == std.os.EPERM
+            assert attempt(filter, KILL_PROCESS.to_i64(), NOBODY, 15, 0, 0, 0)? == std.os.EPERM
+            assert attempt(filter, KILL_PROCESS.to_i64(), NOBODY, 9, 0, 0, 0)? == std.os.ESRCH
+            assert attempt(filter, WRITE_BYTES.to_i64(), 5, 0, 0, 0, 0)? == std.os.EPERM
+            assert attempt(filter, PRCTL.to_i64(), DIE_WITH_PARENT.to_u64(), 9, 0, 0, 0)? == 0
+            for signal in [0u64, 10, 15] {
+                assert attempt(filter, PRCTL.to_i64(), DIE_WITH_PARENT.to_u64(), signal, 0, 0, 0)? == std.os.EPERM
+            }
+            assert attempt(filter, PRCTL.to_i64(), SET_SECCOMP.to_u64(), 1, 0, 0, 0)? == std.os.EPERM
+            assert attempt(filter, X32 + GETPID.to_i64(), 0, 0, 0, 0, 0)? == std.os.EPERM
+        }
+    }
+}
+
+test "the kernel closes what its host left open" {
+    provide { std.Unsafe } {
+        provide { System, Raw, jit_blood.Memory } {
+            let ends: Vec<i32> = [0, 0]
+            let _ = System.socketpair(UNIX, PACKETS, 0, mut ends.items.slice_mut(0, 2))?
+            let process = System.fork()?
+            if process == 0 {
+                confine_session() catch { std.os.Errno { .. } => System.leave(100) }
+                let outcome = try System.send(ends[0], "x", NO_SIGNAL)
+                System.leave(if outcome is .Err(error) { error.code } else { 0 })
+            }
+            let status: i32 = 0
+            let _ = System.waitpid(process, mut status, 0)?
+            assert status == std.os.EBADF * 256
+            for end in ends { let _ = System.close(end)? }
+        }
+    }
+}
+
+/// Refuses every further filter and allows the rest, like a system without seccomp.
+priv fn without_seccomp() -> Filter {
+    Filter { code: [
+        instruction(LOAD, 0, NUMBER_OFFSET)
+        instruction(JUMP_EQUAL, 3, PRCTL)
+        instruction(LOAD, 0, 16)
+        instruction(JUMP_EQUAL, 1, SET_SECCOMP.to_u64())
+        instruction(RETURN, 0, REFUSE)
+        instruction(RETURN, 0, ALLOW)
+    ] }
+}
+
+test "a cell does not run without its filter" {
+    provide { std.Unsafe } {
+        provide { System, jit_blood.Memory, jit_blood.Code } {
+            let process = System.fork()?
+            if process == 0 {
+                confine(without_seccomp()) catch { std.os.Errno { .. } => System.leave(100) }
+                let job = start(rlm.Cell { code: "fn main() -> u64 { 7 }", args: [], fuel: 9, chunk: 0 }, []) catch {
+                    std.os.Errno { .. } => { System.leave(101); fail std.os.Errno { code: 0 } }
+                }
+                let reason = try { let _ = next(job)?; "it ran" } catch { rlm.Error { message, .. } => message }
+                stop(job)
+                System.leave(if reason == "cannot confine the cell process" { 0 } else { 102 })
+            }
+            let status: i32 = 0
+            let _ = System.waitpid(process, mut status, 0)?
+            assert status == 0
+        }
+    }
+}
+
+const DUPLICATE: i64 = 33
+const NO_HANG: i32 = 1
+const STREAM: i32 = 1
+const SET_SOCKET_OPTION: i64 = 54
+const SOCKET_LEVEL: i64 = 1
+const SEND_BUFFER: i64 = 7
+
+/// A child with sockets as standard input, output and errors. In the child `process` is zero.
+/// Its output has the smallest buffer that Linux allows, so it waits until somebody reads.
+@derive(Copy)
+struct Served { process: i32, input: i32, output: i32 }
+
+priv fn fork_served() -> Served needs { System, Raw, std.Unsafe } fails { std.os.Errno } {
+    let input: Vec<i32> = [0, 0]
+    let output: Vec<i32> = [0, 0]
+    let _ = System.socketpair(UNIX, STREAM, 0, mut input.items.slice_mut(0, 2))?
+    let _ = System.socketpair(UNIX, STREAM, 0, mut output.items.slice_mut(0, 2))?
+    let smallest: i32 = 1
+    let _ = Raw.set_option(SET_SOCKET_OPTION, output[1].to_i64(), SOCKET_LEVEL, SEND_BUFFER, mut smallest, 4)?
+    let process = System.fork()?
+    if process == 0 {
+        for (end, stream) in [(input[1], 0u64), (output[1], 1), (output[1], 2)] {
+            let _ = Raw.call(DUPLICATE, end.to_u64(), stream, 0, 0, 0, 0)?
+        }
+        for end in [input[0], input[1], output[0], output[1]] { let _ = System.close(end)? }
+    } else {
+        for end in [input[1], output[1]] { let _ = System.close(end)? }
+    }
+    Served { process, input: input[0], output: output[0] }
+}
+
+/// Send all requests, end the input and return the wait status and the whole output. A second
+/// child sends, so the output is read all the time and neither side can wait for the other.
+priv fn converse(served: Served, requests: Vec<str>) -> (i32, str)
+needs { System, std.Unsafe }
+fails { std.os.Errno, std.Malformed } {
+    let sender = System.fork()?
+    if sender == 0 {
+        for request in requests {
+            let rest = std.bytes.of_str(request)
+            let sent: u64 = 0
+            while sent < rest.len() {
+                let count = System.send(served.input, rest.view_of()[sent..rest.len()], NO_SIGNAL) catch {
+                    std.os.Errno { .. } => { System.leave(1); 0 }
+                }
+                sent += count.to_u64()
+            }
+        }
+        System.leave(0)
+    }
+    let _ = System.close(served.input)?
+    let text = std.bytes.Bytes.new()
+    let part: Vec<u8> = Vec.filled(4096, 0)
+    loop {
+        let count = System.recv(served.output, mut part.items.slice_mut(0, 4096), 0)?.to_u64()
+        if count == 0 { break }
+        text.push_bytes(part.view_of()[0..count])
+    }
+    let status: i32 = 0
+    let _ = System.waitpid(sender, mut status, 0)?
+    assert status == 0
+    let _ = System.waitpid(served.process, mut status, 0)?
+    let _ = System.close(served.output)?
+    (status, text.to_str()?)
+}
+
+test "the kernel does not serve without its filter" {
+    provide { std.Unsafe } {
+        provide { System, Raw, jit_blood.Memory } {
+            let served = fork_served()?
+            if served.process == 0 {
+                confine(without_seccomp()) catch { std.os.Errno { .. } => System.leave(100) }
+                System.leave(main().to_i32())
+            }
+            let (status, output) = converse(served, [])?
+            assert status == 256
+            assert output == "rlm-blood: cannot enter the sandbox, which needs Linux 5.9 with seccomp (errno 1)\n"
+        }
+    }
+}
+
+test "the confined kernel serves a session as before" {
+    provide { std.Unsafe } {
+        provide { System, Raw, jit_blood.Memory } {
+            let served = fork_served()?
+            if served.process == 0 { System.leave(main().to_i32()) }
+            let (status, output) = converse(served, [r#"{"type":"context","id":"text","text":"abc"}
+{"type":"execute","id":"ask","code":"fn main(ctx: [u8]) -> [u8] { ask(b\"q\", ctx) }"}
+{"type":"host_reply","id":"host-1","data":{"status":"ok","result":"yes"}}
+{"type":"execute","id":"endless","code":"fn main(ctx: [u8]) -> u64 {\n    while true {}\n    0\n}","timeout_ms":50}
+{"type":"execute","id":"wrong","code":"fn main(ctx: [u8]) -> u64 { ctx[3].to_u64() }"}
+{"type":"execute","id":"after","code":"fn main(ctx: [u8]) -> u64 { ctx.len() }"}
+"#])?
+            assert status == 0
+            // The output of version 0.1.2, which had no filters.
+            assert output == r#"{"event":"ready","protocol":3,"language":"blood"}
+{"event":"result","id":"text","text":"3"}
+{"event":"done","id":"text","status":"ok"}
+{"event":"host_request","id":"host-1","data":{"type":"rlm.ask","question":"q","text":"abc"}}
+{"event":"result","id":"ask","text":"yes"}
+{"event":"done","id":"ask","status":"ok"}
+{"event":"error","id":"endless","ename":"Timeout","evalue":"time limit reached","traceback":[]}
+{"event":"done","id":"endless","status":"error"}
+{"event":"error","id":"wrong","ename":"Trap","evalue":"bounds_check","traceback":[]}
+{"event":"done","id":"wrong","status":"error"}
+{"event":"result","id":"after","text":"3"}
+{"event":"done","id":"after","status":"ok"}
+"#
+        }
+    }
+}
+
+test "the confined kernel accepts the largest context" {
+    provide { std.Unsafe } {
+        provide { System, Raw, jit_blood.Memory } {
+            let served = fork_served()?
+            if served.process == 0 { System.leave(main().to_i32()) }
+            let requests: Vec<str> = []
+            let left = rlm.MAX_CONTEXT
+            while left > 0 {
+                let size = std.num.min(left, 1_000_000)
+                let text = "x".repeat(size)
+                requests.push("{\"type\":\"context\",\"id\":\"part\",\"text\":\"$text\",\"append\":true}\n")
+                left -= size
+            }
+            requests.push("{\"type\":\"execute\",\"id\":\"size\",\"code\":\"fn main(ctx: [u8]) -> u64 { ctx.len() }\"}\n")
+            let (status, output) = converse(served, requests)?
+            assert status == 0
+            assert output.ends_with(r#"{"event":"result","id":"size","text":"67108864"}
+{"event":"done","id":"size","status":"ok"}
+"#)
+        }
+    }
+}
+
+test "a confined session still runs, asks and stops cells" {
+    provide { std.Unsafe } {
+        provide { System, jit_blood.Memory, jit_blood.Code } {
+            provide { Native } {
+                let process = System.fork()?
+                if process == 0 {
+                    confine_session() catch { std.os.Errno { .. } => System.leave(100) }
+                    let context = std.bytes.of_str("x".repeat(rlm.MAX_TEXT))
+                    let asked = outcome("fn main(ctx: [u8]) -> [u8] { ask(b\"q\", ctx) }", [], 9, 0, context) catch {
+                        rlm.Error { message, .. } => message
+                    }
+                    if asked != "1 65536;" { System.leave(101) }
+                    let cell = rlm.Cell { code: ENDLESS, args: [], fuel: rlm.MAX_FUEL, chunk: 0 }
+                    let job = rlm.Engine.start(cell, context) catch {
+                        rlm.Error { .. } => { System.leave(102); fail rlm.invalid("unreachable") }
+                    }
+                    let wake = rlm.Engine.wait(job, .Some(20_000_000), false) catch { rlm.Error { .. } => .Report }
+                    rlm.Engine.stop(job)
+                    let status: i32 = 0
+                    let left = try System.waitpid(job.process, mut status, NO_HANG)
+                    let is_reaped = left is .Err(error) && error.code == std.os.ECHILD
+                    System.leave(if wake is .Nothing && is_reaped { 0 } else { 103 })
+                }
+                let status: i32 = 0
+                let _ = System.waitpid(process, mut status, 0)?
+                assert status == 0
+            }
+        }
+    }
+}
