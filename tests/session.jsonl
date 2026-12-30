@@ -10,4 +10,12 @@
 {"type":"host_reply","id":"host-1","data":{"status":"ok","result":{"sessionId":"abc","name":"review"}}}
 {"type":"collect","id":"read","target":"review"}
 {"type":"host_reply","id":"host-2","data":{"status":"ok","result":{"results":[{"text":"ERR"}]}}}
+{"type":"context","id":"log","text":"✓\nERR disk\nok\n"}
+{"type":"execute","id":"find","code":"fn main(ctx: [u8]) -> u64 { ctx.find(0, ctx.len(), b\"ERR \") }","save":"start"}
+{"type":"execute","id":"end","code":"fn main(ctx: [u8], pos: u64) -> u64 { ctx.find_byte(pos, ctx.len(), 10) }","args":["start"],"save":"stop"}
+{"type":"slice","id":"quote","start":"start","end":"stop"}
+{"type":"execute","id":"lines","code":"fn main(ctx: [u8], n: u64) -> u64 { n + ctx.count_byte(10) }","args":[0],"chunk":4}
+{"type":"context","id":"clean","text":"ok"}
+{"type":"execute","id":"find-miss","code":"fn main(ctx: [u8]) -> u64 { ctx.find(0, ctx.len(), b\"ERR \") }"}
+{"type":"execute","id":"end-miss","code":"fn main(ctx: [u8], pos: u64) -> u64 { ctx.find_byte(pos, ctx.len(), 10) }","args":[0]}
 {"type":"shutdown"}

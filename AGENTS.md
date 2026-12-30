@@ -16,6 +16,9 @@ before changing message formats.
 
 ## Development
 
+For running a session or integrating a host, see the
+[rlm-blood skill](.agents/skills/rlm-blood/SKILL.md) for examples and current limits.
+
 Enter `nix develop` or install the Blood version pinned in `flake.nix` and
 Clang. See `.agents/skills/blood/SKILL.md` for language references.
 Run `just test` while iterating and `just check` before submitting a patch.
