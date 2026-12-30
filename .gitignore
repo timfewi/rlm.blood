@@ -6,7 +6,3 @@ result
 result-*
 __pycache__/
 /build/
-
-# Generated Tabula files (local to this checkout).
-/.tabula/state.json
-/.tabula/index.html
