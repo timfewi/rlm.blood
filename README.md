@@ -46,11 +46,10 @@ just check build
 
 [Sangulum Build](https://github.com/timfewi/sangulum.build) builds the kernel and
 runs all library and kernel tests in a private workspace, without touching
-`build/`. Run it inside `nix develop`. The command names the revision that these
-manifests were checked with, 0.0.15:
+`build/`. Run it inside `nix develop`:
 
 ```sh
-nix run github:timfewi/sangulum.build/73dfcb997d220adc6901bf97cbed062a183fe120 -- verify rlm-blood
+nix run github:timfewi/sangulum.build -- verify rlm-blood
 ```
 
 `BUILD.sangulum` and the lists `kernel/kernel.files`, `rlm/rlm.files` and
@@ -133,6 +132,58 @@ fn main(ctx: [u8]) -> str {
 host can be such a text too, for example `ask("Is line $line severe?", text)`. All
 texts that a cell builds share 64 MiB, and a cell that needs more ends with the
 error `MemoryError`.
+
+### Group values in a struct
+
+A struct holds values that belong together, and a function can change one that it
+takes as `mut`. This cell reads the times in lines such as `ms=40`, skips a line
+without a number and returns a text of two lines.
+
+```blood
+struct Times { count: u64 = 0, total: u64 = 0, most: u64 = 0, line: u64 = 0 }
+
+fn Times.add(mut times: Times, line: u64, ms: u64) {
+    times.count += 1
+    times.total += ms
+    if times.count == 1 || ms > times.most {
+        times.most = ms
+        times.line = line
+    }
+}
+
+fn number(text: [u8]) -> u64 fails { std.Malformed, std.Overflow } {
+    std.num.parse_u64(std.text.from_utf8_slice(text)?)?
+}
+
+fn main(ctx: [u8]) -> str {
+    let times = Times { }
+    let line: u64 = 0
+    let pos: u64 = 0
+    while pos < ctx.len() {
+        let end = ctx.find_byte(pos, ctx.len(), 10)
+        let text: [u8] = ctx[pos..end]
+        pos = end + 1
+        line += 1
+        if text.starts_with(b"ms=") {
+            let ms = number(text[3..text.len()]) ?? continue
+            times.add(line, ms)
+        }
+    }
+    if times.count == 0 { return "no times" }
+    """
+    ${times.count} requests took ${times.total} ms.
+    Line ${times.line} was the slowest with ${times.most} ms.
+    """
+}
+```
+
+The closing `"""` sets the indentation that each line loses, and the last line ends
+without a newline. In JSON, `"""` stands as `\"\"\"` inside of `code`. For a text with
+many quotes or backslashes, a cell can use a raw string such as `r#"a "word""#`, which
+inserts nothing. A field can be a number, a `bool`, a `str`, an `Option` or another
+struct, but no `[u8]` and no `Vec`. Reading a struct does not copy it, but a second
+variable for one with a `str` needs `clone()`. `main` cannot take or return a struct and
+has no `mut` parameters.
 
 ### Handle errors inside a cell
 

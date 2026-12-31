@@ -1,6 +1,6 @@
 Package {
     name: "rlm_kernel"
-    version: "0.1.7"
+    version: "0.1.8"
     src: "src"
     entry: "rlm_kernel.main"
     ffi: Ffi {

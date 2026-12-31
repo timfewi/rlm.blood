@@ -68,12 +68,18 @@
 {"event":"done","id":"resume","status":"ok","names":["stop"]}
 {"event":"result","id":"resumed","text":"ok"}
 {"event":"done","id":"resumed","status":"ok"}
+{"event":"result","id":"instant","text":"10"}
+{"event":"done","id":"instant","status":"ok"}
+{"event":"result","id":"first","text":"2 requests took 0 ms.\nLine 1 was the slowest with 0 ms."}
+{"event":"done","id":"first","status":"ok"}
 {"event":"result","id":"times","text":"21"}
 {"event":"done","id":"times","status":"ok"}
 {"event":"result","id":"sum","text":"290"}
 {"event":"done","id":"sum","status":"ok"}
 {"event":"result","id":"numbers","text":"290"}
 {"event":"done","id":"numbers","status":"ok"}
+{"event":"result","id":"slowest","text":"2 requests took 290 ms.\nLine 3 was the slowest with 250 ms."}
+{"event":"done","id":"slowest","status":"ok"}
 {"event":"host_request","id":"host-6","data":{"type":"rlm.ask","question":"Is this slow? Answer yes or no.","text":"ms=40"}}
 {"event":"host_request","id":"host-7","data":{"type":"rlm.ask","question":"Is this slow? Answer yes or no.","text":"ok"}}
 {"event":"result","id":"slow","text":"1"}
