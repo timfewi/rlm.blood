@@ -13,7 +13,9 @@ before changing message formats.
   filters in `sandbox.blood` list every system call that is allowed.
 - `vendor/jit-blood` is a Git submodule pinned to a reviewed revision. Change
   the adapter in `kernel/` and contribute compiler changes upstream. Avoid
-  editing files under `vendor/`.
+  editing files under `vendor/jit-blood`.
+- `BUILD.sangulum` and the lists `*.files` name every source for Sangulum Build.
+  `vendor/jit-blood.files` belongs to this repository, not to the submodule.
 
 ## Development
 
@@ -25,6 +27,8 @@ Clang. See `.agents/skills/blood/SKILL.md` for language references.
 Run `just test` while iterating and `just check` before submitting a patch.
 Run `just setup` once after cloning. For native changes, run `just test-kernel`
 and `just build` as well.
+After you add, move or remove a `.blood` file or update the submodule, adjust the
+lists `*.files` and check them with the `plan` command from README.md.
 
 ## Invariants
 

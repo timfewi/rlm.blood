@@ -1,0 +1,21 @@
+target rlm-blood {
+    rule "blood-program"
+    profile "release"
+    entry "rlm_kernel.main"
+    inputs [
+        "workspace.blood",
+        list "kernel/kernel.files",
+        list "rlm/rlm.files",
+        list "vendor/jit-blood.files",
+    ]
+    outputs ["build/rlm-blood"]
+    needs []
+}
+
+// The kernel needs only the package `jit` of the submodule.
+excluded [
+    "vendor/jit-blood/cli",
+    "vendor/jit-blood/examples",
+    "vendor/jit-blood/tests",
+    "vendor/jit-blood/workspace.blood",
+]

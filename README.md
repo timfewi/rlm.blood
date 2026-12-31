@@ -44,6 +44,21 @@ git diff --submodule=log
 just check build
 ```
 
+[Sangulum Build](https://github.com/timfewi/sangulum.build) builds the kernel and
+runs all library and kernel tests in a private workspace, without touching
+`build/`. Run it inside `nix develop`. The command names the revision that these
+manifests were checked with, 0.0.15:
+
+```sh
+nix run github:timfewi/sangulum.build/73dfcb997d220adc6901bf97cbed062a183fe120 -- verify rlm-blood
+```
+
+`BUILD.sangulum` and the lists `kernel/kernel.files`, `rlm/rlm.files` and
+`vendor/jit-blood.files` name every source. After you add, move or remove a
+`.blood` file or update the submodule, run the command with `plan` instead of
+`verify`. It fails if a source is missing from the lists or a listed file does
+not exist, and says which.
+
 **Isolation:** The kernel gives up access to files, networks and other programs
 before it reads the first request. Each cell runs in its own process, which can
 only talk to the kernel and use its own memory. Linux enforces both with seccomp
