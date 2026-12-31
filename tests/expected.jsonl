@@ -72,3 +72,16 @@
 {"event":"done","id":"times","status":"ok"}
 {"event":"result","id":"sum","text":"290"}
 {"event":"done","id":"sum","status":"ok"}
+{"event":"result","id":"numbers","text":"290"}
+{"event":"done","id":"numbers","status":"ok"}
+{"event":"host_request","id":"host-6","data":{"type":"rlm.ask","question":"Is this slow? Answer yes or no.","text":"ms=40"}}
+{"event":"host_request","id":"host-7","data":{"type":"rlm.ask","question":"Is this slow? Answer yes or no.","text":"ok"}}
+{"event":"result","id":"slow","text":"1"}
+{"event":"done","id":"slow","status":"ok"}
+{"event":"error","id":"failed","ename":"CellError","evalue":"std.Malformed { at: 0 }","traceback":[]}
+{"event":"done","id":"failed","status":"error"}
+{"event":"error","id":"crowded","ename":"MemoryError","evalue":"the lists of the cell need more than 64 MiB","traceback":[]}
+{"event":"done","id":"crowded","status":"error"}
+{"event":"result","id":"line","text":"ms=40"}
+{"event":"done","id":"line","status":"ok"}
+{"event":"done","id":"unchanged","status":"ok","values":{"stop":"2"}}

@@ -14,6 +14,8 @@ priv struct Running {
     since: u64
     chunk: u64
     save: Option<str>
+    /// Whether the cell goes on if the host refuses its last question.
+    takes_refusal: bool = false
 }
 
 /// A request that waits for the host, with the cell that asked if there is one.
@@ -152,12 +154,13 @@ priv fn ended(cell: Running, kind: str, message: str) -> str needs { Engine } {
 priv fn Kernel.advance(mut k: Kernel, move cell: Running) -> str needs { Engine } {
     let step = Engine.next(cell.job) catch { Error { kind, message } => return ended(cell, kind, message) }
     match step {
-        .Asked { question, text } => {
+        .Asked { question, text, takes_refusal } => {
             if question.is_empty() || question.len() > MAX_QUESTION || text.len() > MAX_TEXT {
                 return ended(cell, "RequestError", "the question of the cell is outside the limits")
             }
             let data = "{\"type\":\"rlm.ask\",\"question\":${quote(question)},\"text\":${quote(text)}}"
             let id = cell.id.clone()
+            cell.takes_refusal = takes_refusal
             k.forward(id, data, .Some(move cell))
         }
         .Returned(output) => {
@@ -255,21 +258,21 @@ priv fn Kernel.reply(mut k: Kernel, token: str, request: std.json.Cursor) -> str
         .Err(refusal(data)? ?? "host rejected the request")
     }
     let Pending { id, cell, .. } = std.mem.replace(mut k.pending, .None) ?? return ""
-    match answer {
-        .Ok(text) => {
-            let .Some(running) = move cell else { return result(id, text) }
-            running.since = std.sys.Clock.now()
-            Engine.answer(running.job, std.bytes.of_str(text)) catch {
-                Error { kind, message } => return ended(running, kind, message)
-            }
-            k.computing = .Some(move running)
-            ""
-        }
-        .Err(message) => {
-            if cell is .Some(running) { return ended(running, "HostError", message) }
-            error_event(.Some(id.clone()), "HostError", message)
+    let .Some(running) = move cell else {
+        return match answer {
+            .Ok(text) => result(id, text)
+            .Err(message) => error_event(.Some(id.clone()), "HostError", message)
         }
     }
+    if answer is .Err(message) && !running.takes_refusal { return ended(running, "HostError", message) }
+    running.since = std.sys.Clock.now()
+    let passed = match answer {
+        .Ok(text) => try Engine.answer(running.job, std.bytes.of_str(text))
+        .Err(_) => try Engine.refuse(running.job)
+    }
+    if passed is .Err(error) { return ended(running, error.kind, error.message) }
+    k.computing = .Some(move running)
+    ""
 }
 
 priv fn Kernel.cancel(mut k: Kernel, id: str) -> str needs { Engine } {

@@ -25,7 +25,7 @@ priv fn outcome(code: str, args: Vec<u64>, fuel: u64, chunk: u64, context: [u8])
     defer rlm.Engine.stop(job)
     loop {
         match rlm.Engine.next(job)? {
-            .Asked { question, text } => rlm.Engine.answer(job, std.bytes.of_str("${question.len()} ${text.len()};"))?
+            .Asked { question, text, .. } => rlm.Engine.answer(job, std.bytes.of_str("${question.len()} ${text.len()};"))?
             .Returned(.Number(value)) => return "$value"
             .Returned(.Text(bytes)) => return std.text.from_utf8_slice(bytes) ?? fail rlm.invalid("not UTF-8")
         }
@@ -117,7 +117,97 @@ test "a cell handles missing values and errors of its functions" {
                 let open = "$parts\nfn main(ctx: [u8]) -> u64 { place(ctx, b\"c=\") }"
                 assert refusal(try outcome(open, [], 999, 0, context)).contains("this call can fail")
                 let fails = "$parts\nfn main(ctx: [u8]) -> u64 fails { Missing } { place(ctx, b\"c=\")? }"
-                assert refusal(try outcome(fails, [], 999, 0, context)).contains("cannot fail")
+                assert refusal(try outcome(fails, [], 999, 0, context)) == "Missing { size: 9 }"
+            }
+        }
+    }
+}
+
+test "main fails with its own error" {
+    provide { std.Unsafe } {
+        provide { System, jit_blood.Memory, jit_blood.Code } {
+            provide { Native } {
+                let code = """
+                    struct Bad { at: u64, last: bool }
+                    struct Empty { }
+                    fn main(n: u64) -> u64 fails { Bad, Empty, std.Malformed } {
+                        if n == 0 { fail Empty { } }
+                        if n == 1 { return std.num.parse_u64("1x") catch { std.Malformed { at } => fail std.Malformed { at: at }, _ => 0 } }
+                        if n < 4 { fail Bad { at: n, last: n == 3 } }
+                        n
+                    }
+                    """
+                for (n, expected) in [(0u64, "Empty"), (1, "std.Malformed { at: 1 }"), (2, "Bad { at: 2, last: false }"), (3, "Bad { at: 3, last: true }")] {
+                    let error = (try outcome(code, [n], 99, 0, [])).err()
+                    assert error is .Some(found) && found.kind == "CellError" && found.message == expected
+                }
+                assert outcome(code, [4], 99, 0, [])? == "4"
+            }
+        }
+    }
+}
+
+test "lists stay within their memory" {
+    provide { std.Unsafe } {
+        provide { System, jit_blood.Memory, jit_blood.Code } {
+            provide { Native } {
+                let code = "fn main(n: u64) -> u64 {\n    let v: Vec<u64> = []\n    for i in 0..n { v.push(i) }\n    v[n - 1]\n}"
+                assert outcome(code, [8_388_600], rlm.MAX_FUEL, 0, [])? == "8388599"
+                let error = (try outcome(code, [8_388_601], rlm.MAX_FUEL, 0, [])).err()
+                assert error is .Some(found) && found.kind == "MemoryError" && found.message == "the lists of the cell need more than 64 MiB"
+            }
+        }
+    }
+}
+
+/// Run a cell to its end. The host refuses every second question.
+priv fn half_refused(code: str) -> str needs { rlm.Engine } fails { rlm.Error } {
+    let job = rlm.Engine.start(rlm.Cell { code: code.clone(), args: [], fuel: 999, chunk: 0 }, "")?
+    defer rlm.Engine.stop(job)
+    let asked: u64 = 0
+    loop {
+        match rlm.Engine.next(job)? {
+            .Asked { takes_refusal, .. } => {
+                asked += 1
+                if asked % 2 == 1 {
+                    rlm.Engine.answer(job, "yes")?
+                } else if takes_refusal {
+                    rlm.Engine.refuse(job)?
+                } else {
+                    fail rlm.invalid("ended after $asked")
+                }
+            }
+            .Returned(.Number(value)) => return "$value of $asked"
+            .Returned(.Text(bytes)) => return std.text.from_utf8_slice(bytes) ?? fail rlm.invalid("not UTF-8")
+        }
+    }
+}
+
+/// A cell that asks five times and adds up the lengths of the answers.
+priv fn counting(name: str, handling: str) -> str {
+    """
+        fn main() -> u64 {
+            let n: u64 = 0
+            for i in 0..5 {
+                let answer: [u8] = $name(b"q", b"text")$handling
+                n += answer.len()
+            }
+            n
+        }
+        """
+}
+
+test "a cell can handle a refused question" {
+    provide { std.Unsafe } {
+        provide { System, jit_blood.Memory, jit_blood.Code } {
+            provide { Native } {
+                assert half_refused(counting("try_ask", " ?? continue"))? == "9 of 5"
+                assert half_refused(counting("try_ask", " ?? break"))? == "3 of 2"
+                assert half_refused(counting("try_ask", " catch { Refused { } => b\"unknown\" }"))? == "23 of 5"
+                assert refusal(try half_refused(counting("ask", ""))) == "ended after 2"
+                assert refusal(try half_refused(counting("try_ask", ""))).contains("this call can fail")
+                let passes = "fn main() -> [u8] fails { Refused } {\n    let first: [u8] = ask(b\"q\", b\"text\")\n    try_ask(first, b\"text\")?\n}"
+                assert refusal(try half_refused(passes)) == "Refused"
             }
         }
     }

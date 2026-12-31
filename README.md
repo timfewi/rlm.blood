@@ -90,21 +90,13 @@ this cell returns the first line.
 
 ### Handle errors inside a cell
 
-A function can return an `Option` or fail with an error of its own, and its
-caller decides what happens then. This cell adds up the times in lines such as
-`ms=40` and counts a line without a number as zero.
+A function can return an `Option` or fail with an error of its own or of `std`,
+and its caller decides what happens then. This cell adds up the times in lines such as `ms=40` and
+counts a line without a number as zero.
 
 ```blood
-struct NotNumber { at: u64 }
-
-fn number(text: [u8]) -> u64 fails { NotNumber } {
-    if text.is_empty() || text.len() > 19 { fail NotNumber { at: 0 } }
-    let value: u64 = 0
-    for i in 0..text.len() {
-        if text[i] < '0' || text[i] > '9' { fail NotNumber { at: i } }
-        value = value * 10 + (text[i] - '0').to_u64()
-    }
-    value
+fn number(text: [u8]) -> u64 fails { std.Malformed, std.Overflow } {
+    std.num.parse_u64(std.text.from_utf8_slice(text)?)?
 }
 
 fn main(ctx: [u8]) -> u64 {
@@ -120,9 +112,13 @@ fn main(ctx: [u8]) -> u64 {
 }
 ```
 
-`main` itself has to handle every error. `std.num.parse_u64` only reads literals
-or a whole context that `main` takes as a `str`, so the example reads the digits
-itself.
+If `main` itself fails, the cell ends with the error `CellError`, which names the
+error and its fields, for example `std.Malformed { at: 0 }`.
+
+A `Vec` of `u64`, `u8` or `bool` holds values while a cell runs, such as the start
+of each line. `main` cannot return one. All lists of a cell share 64 MiB, and a cell
+that needs more ends with the error `MemoryError`. Both errors keep the context and
+all saved values.
 
 ## Protocol
 
@@ -139,7 +135,7 @@ request that is still pending then ends with an error and its own `done`.
 | --- | --- |
 | `context` | `text` replaces the context. Set `append` to true to extend it. Returns the byte count. Saved integers survive replacement. |
 | `slice` | `start` inclusive and `end` exclusive, each a byte offset or a saved name. Both must fall on UTF-8 boundaries. |
-| `execute` | `code` and optional `args`, `chunk`, `save`, `fuel`, `timeout_ms`. A compile error, trap or time limit leaves the session usable. The cell can call `ask`. |
+| `execute` | `code` and optional `args`, `chunk`, `save`, `fuel`, `timeout_ms`. A compile error, trap or time limit leaves the session usable. The cell can call `ask` and `try_ask`. |
 | `list_names` | Returns saved names on the `done` event. |
 | `snapshot` | Returns all saved integers as `values` on the `done` event. |
 | `restore` | `values` from a snapshot replaces all saved integers. Returns their names on the `done` event. |
@@ -186,8 +182,31 @@ The cell waits, so there is never more than one.
 that a child has started. A JSON string arrives in the cell as its text and any
 other value as JSON. The question takes 1 to 2,048 bytes and the text at most
 64 KiB, both valid UTF-8. A refused question or an `interrupt` ends the cell with
-an error and keeps the context and all saved values. A cell that calls `ask`
-cannot define a function of that name.
+an error and keeps the context and all saved values.
+
+To go on after a refusal, call `try_ask` instead. It takes and returns the same
+but fails with the error `Refused`. This cell keeps the result up to the point
+where the host refuses, for example because a budget is used up.
+
+```blood
+fn main(ctx: [u8]) -> u64 {
+    let slow: u64 = 0
+    let pos: u64 = 0
+    while pos < ctx.len() {
+        let end = ctx.find_byte(pos, ctx.len(), 10)
+        let answer: [u8] = try_ask(b"Is this slow? Answer yes or no.", ctx[pos..end]) ?? break
+        if answer == b"yes" { slow += 1 }
+        pos = end + 1
+    }
+    slow
+}
+```
+
+The host sees the same `rlm.ask` for both. Its text in `data.error` does not reach
+a cell that uses `try_ask`, and a reply above 64 KiB counts as a refusal as well. A
+cell can ask again after a refusal, so stop one that does not give up with an
+`interrupt`. A cell that calls `ask` or
+`try_ask` cannot define a function of that name, and `Refused` belongs to `try_ask`.
 
 The host must enforce permissions, recursion depth and model budgets,
 including the number of requests per session.
@@ -230,7 +249,8 @@ no access to files, so it refuses one.
 | Chunks / arguments | 4,096 / 64 per cell |
 | Native stack limit / call depth | 8 MiB / 128 |
 | Fuel | Up to 20 billion per cell, further capped so that a cell executes about 500 billion bytes of machine code at most. Each entry consumes one unit, including each chunk. |
-| Question / text of `ask` | 2 KiB / 64 KiB |
+| Question / text of `ask` and `try_ask` | 2 KiB / 64 KiB |
+| Lists of a cell | 64 MiB at one time, otherwise the cell ends with `MemoryError` |
 | Time limit | `timeout_ms` from 1 to 3,600,000, none by default |
 | Host reply / its error text | 64 KiB / 1 KiB |
 

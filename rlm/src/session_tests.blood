@@ -17,7 +17,8 @@ priv service Jobs {
 
 /// Exercise the protocol without executable memory or a model provider. The cell `ask` puts as
 /// many questions about the context as its argument says and returns the answers. With a second
-/// argument the questions are empty. It computes 3 ms before each report, and the host takes an
+/// argument the questions are empty. The cell `careful` does the same and goes on after a refusal, or is gone
+/// with a second argument. It computes 3 ms before each report, and the host takes an
 /// hour for an answer. The cell `dying` ends during its first question. The cell `slow` returns
 /// once the input has ended or is held back, `endless` never does.
 priv layer Example: Engine, Jobs needs { std.sys.Clock.TestControl } {
@@ -41,7 +42,7 @@ priv layer Example: Engine, Jobs needs { std.sys.Clock.TestControl } {
             std.sys.Clock.Test.advance(std.time.millis(3_600_000))
             return if watches_input { .Input } else { .Nothing }
         }
-        if code == "ask" { std.sys.Clock.Test.advance(std.time.millis(3)) }
+        if code == "ask" || code == "careful" { std.sys.Clock.Test.advance(std.time.millis(3)) }
         if code != "slow" && code != "endless" { return .Report }
         if watches_input { return .Input }
         if code == "slow" { return .Report }
@@ -65,6 +66,14 @@ priv layer Example: Engine, Jobs needs { std.sys.Clock.TestControl } {
             script.is_waiting = false
         }
     }
+    fn refuse(_job: Job) fails { Error } {
+        std.sync.Shared.with_mutex(state) { mut script =>
+            assert script.code == "careful"
+            if script.args.len() > 1 { fail invalid("the cell is gone") }
+            script.answers.push("refused")
+            script.is_waiting = false
+        }
+    }
     fn stop(_job: Job) {
         std.sync.Shared.with_mutex(state) { mut script => script.open -= 1 }
     }
@@ -78,11 +87,11 @@ priv fn Script.step(script: Script) -> Step fails { Error } {
     if script.code == "identity" && script.args.len() == 1 { return .Returned(.Number(script.args[0])) }
     if script.code == "text" { return .Returned(.Text(script.context.clone())) }
     if script.code == "invalid" { return .Returned(.Text([255])) }
-    if script.code == "dying" { return .Asked { question: "still there?", text: "" } }
-    if script.code == "ask" {
+    if script.code == "dying" { return .Asked { question: "still there?", text: "", takes_refusal: false } }
+    if script.code == "ask" || script.code == "careful" {
         if script.answers.len() == script.args[0] { return .Returned(.Text(std.bytes.of_str(std.text.join(script.answers, "|")))) }
-        let question = if script.args.len() > 1 { "" } else { "question ${script.answers.len() + 1}" }
-        return .Asked { question, text: std.text.from_utf8_slice(script.context) ?? "" }
+        let question = if script.code == "ask" && script.args.len() > 1 { "" } else { "question ${script.answers.len() + 1}" }
+        return .Asked { question, text: std.text.from_utf8_slice(script.context) ?? "", takes_refusal: script.code == "careful" }
     }
     fail invalid("cell failed")
 }
@@ -412,6 +421,43 @@ test "a cell asks the host and continues with each answer" {
     assert output.contains(r#"{"event":"result","id":"b","text":"a\nb|{\"n\":1}"}"#)
     assert output.split(r#"{"event":"done","id":"b","#).len() == 2
     assert output.contains(r#"{"event":"done","id":"c","status":"ok""#)
+}
+
+test "a cell that handles a refusal goes on" {
+    let output = exchange("""
+        {"type":"execute","id":"a","code":"careful","args":[3]}
+        {"type":"host_reply","id":"host-1","data":{"status":"ok","result":"yes"}}
+        {"type":"host_reply","id":"host-2","data":{"status":"error","error":"no budget"}}
+        {"type":"host_reply","id":"host-2","data":{"status":"error"}}
+        {"type":"host_reply","id":"host-3","data":{"status":"ok","result":"${"x".repeat(65_536)}"}}
+        {"type":"execute","id":"b","code":"careful","args":[1,0]}
+        {"type":"host_reply","id":"host-4","data":{"status":"error"}}
+        {"type":"list_names","id":"c"}
+        """)?
+    assert output.contains(r#"{"event":"result","id":"a","text":"yes|refused|refused"}"#)
+    assert events_of(output, "a") == ["result", "done"]
+    assert output.contains(r#""id":"b","ename":"RequestError","evalue":"the cell is gone""#)
+    assert events_of(output, "b") == ["error", "done"]
+    assert output.lines().len() == 10
+}
+
+test "a refusal ends a cell that does not handle it even without time left to report" {
+    let output = exchange("""
+        {"type":"execute","id":"a","code":"ask","args":[1],"timeout_ms":4}
+        {"type":"host_reply","id":"host-1","data":{"status":"error","error":"no budget"}}
+        """)?
+    assert output.contains(r#""id":"a","ename":"HostError","evalue":"no budget""#)
+    assert events_of(output, "a") == ["error", "done"]
+}
+
+test "the time limit goes on after a refusal" {
+    let output = exchange("""
+        {"type":"execute","id":"a","code":"careful","args":[2],"timeout_ms":8}
+        {"type":"host_reply","id":"host-1","data":{"status":"error"}}
+        {"type":"host_reply","id":"host-2","data":{"status":"error"}}
+        """)?
+    assert output.contains(r#""id":"a","ename":"Timeout""#)
+    assert events_of(output, "a") == ["error", "done"]
 }
 
 test "a cell without a question does not reach the host" {
