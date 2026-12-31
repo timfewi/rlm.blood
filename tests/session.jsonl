@@ -37,4 +37,6 @@
 {"type":"snapshot","id":"store"}
 {"type":"restore","id":"resume","values":{"stop":"2"}}
 {"type":"slice","id":"resumed","start":0,"end":"stop"}
+{"type":"context","id":"times","text":"ms=40\nok\nms=250\nms=x\n"}
+{"type":"execute","id":"sum","code":"struct NotNumber { at: u64 }\n\nfn number(text: [u8]) -> u64 fails { NotNumber } {\n    if text.is_empty() || text.len() > 19 { fail NotNumber { at: 0 } }\n    let value: u64 = 0\n    for i in 0..text.len() {\n        if text[i] < '0' || text[i] > '9' { fail NotNumber { at: i } }\n        value = value * 10 + (text[i] - '0').to_u64()\n    }\n    value\n}\n\nfn main(ctx: [u8]) -> u64 {\n    let total: u64 = 0\n    let pos: u64 = 0\n    while pos < ctx.len() {\n        let end = ctx.find_byte(pos, ctx.len(), 10)\n        let line: [u8] = ctx[pos..end]\n        if line.starts_with(b\"ms=\") { total += number(line[3..line.len()]) ?? 0 }\n        pos = end + 1\n    }\n    total\n}"}
 {"type":"shutdown"}

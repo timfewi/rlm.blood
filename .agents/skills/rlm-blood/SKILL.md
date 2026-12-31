@@ -123,6 +123,10 @@ replies or the wait is cancelled.
   There are no imports, shell commands, file or network access. A `[u8]`
   result is a part of the context, a literal or an answer of the host. A cell
   cannot build new text.
+- Functions of a cell can return an `Option` of a number or `bool`, or fail with
+  an error of their own. `main` has to handle both, for example with `??`. See
+  the [example](../../../README.md#handle-errors-inside-a-cell), which reads
+  numbers from lines. `std.num.parse_u64` does not take a part of the context.
 - To stop a cell, send `{"type":"interrupt","id":"ID"}` with the ID of its
   `execute`, or set `timeout_ms` (1 to 3,600,000) on the `execute` beforehand.
   Either way the context and saved values stay. Time spent waiting for an

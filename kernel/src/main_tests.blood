@@ -88,6 +88,41 @@ test "main returns text or a number and nothing else" {
     }
 }
 
+test "a cell handles missing values and errors of its functions" {
+    provide { std.Unsafe } {
+        provide { System, jit_blood.Memory, jit_blood.Code } {
+            provide { Native } {
+                let context = std.bytes.of_str("a=1\nb=22\n")
+                let last = "fn main(ctx: [u8], byte: u64) -> u64 { ctx.rfind_byte(byte.to_u8()) ?? 99 }"
+                assert outcome(last, [61], 99, 0, context)? == "5"
+                assert outcome(last, [120], 99, 0, context)? == "99"
+                let parts = """
+                    struct Missing { size: u64 }
+                    fn place(text: [u8], key: [u8]) -> u64 fails { Missing } {
+                        text.rfind(key) ?? fail Missing { size: text.len() }
+                    }
+                    fn value(text: [u8], key: [u8]) -> Option<u8> {
+                        let at = place(text, key) ?? return .None
+                        .Some(text[at + key.len()])
+                    }
+                    """
+                let found = "$parts\nfn main(ctx: [u8]) -> u64 { if value(ctx, b\"b=\") is .Some(digit) { digit.to_u64() } else { 0 } }"
+                assert outcome(found, [], 999, 0, context)? == "50"
+                let caught = "$parts\nfn main(ctx: [u8]) -> u64 { place(ctx, b\"c=\") catch { Missing { size } => 100 + size } }"
+                assert outcome(caught, [], 999, 0, context)? == "109"
+                let passes = "$parts\nfn behind(text: [u8], key: [u8]) -> u64 fails { Missing } { place(text, key)? + key.len() }"
+                let main = "main(ctx: [u8]) -> u64 { behind(ctx, b\"KEY\") catch { Missing { size } => 100 + size } }"
+                assert outcome("$passes\nfn ${main.replace("KEY", "b=")}", [], 999, 0, context)? == "6"
+                assert outcome("$passes\nfn ${main.replace("KEY", "c=")}", [], 999, 0, context)? == "109"
+                let open = "$parts\nfn main(ctx: [u8]) -> u64 { place(ctx, b\"c=\") }"
+                assert refusal(try outcome(open, [], 999, 0, context)).contains("this call can fail")
+                let fails = "$parts\nfn main(ctx: [u8]) -> u64 fails { Missing } { place(ctx, b\"c=\")? }"
+                assert refusal(try outcome(fails, [], 999, 0, context)).contains("cannot fail")
+            }
+        }
+    }
+}
+
 test "a cell asks the host in a loop" {
     provide { std.Unsafe } {
         provide { System, jit_blood.Memory, jit_blood.Code } {

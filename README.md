@@ -88,6 +88,42 @@ this cell returns the first line.
 {"type":"execute","id":"first","code":"fn main(ctx: [u8]) -> [u8] { ctx[0..ctx.find_byte(0, ctx.len(), 10)] }"}
 ```
 
+### Handle errors inside a cell
+
+A function can return an `Option` or fail with an error of its own, and its
+caller decides what happens then. This cell adds up the times in lines such as
+`ms=40` and counts a line without a number as zero.
+
+```blood
+struct NotNumber { at: u64 }
+
+fn number(text: [u8]) -> u64 fails { NotNumber } {
+    if text.is_empty() || text.len() > 19 { fail NotNumber { at: 0 } }
+    let value: u64 = 0
+    for i in 0..text.len() {
+        if text[i] < '0' || text[i] > '9' { fail NotNumber { at: i } }
+        value = value * 10 + (text[i] - '0').to_u64()
+    }
+    value
+}
+
+fn main(ctx: [u8]) -> u64 {
+    let total: u64 = 0
+    let pos: u64 = 0
+    while pos < ctx.len() {
+        let end = ctx.find_byte(pos, ctx.len(), 10)
+        let line: [u8] = ctx[pos..end]
+        if line.starts_with(b"ms=") { total += number(line[3..line.len()]) ?? 0 }
+        pos = end + 1
+    }
+    total
+}
+```
+
+`main` itself has to handle every error. `std.num.parse_u64` only reads literals
+or a whole context that `main` takes as a `str`, so the example reads the digits
+itself.
+
 ## Protocol
 
 The handshake is `{"event":"ready","protocol":3,"language":"blood"}`.

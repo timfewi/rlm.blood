@@ -68,3 +68,7 @@
 {"event":"done","id":"resume","status":"ok","names":["stop"]}
 {"event":"result","id":"resumed","text":"ok"}
 {"event":"done","id":"resumed","status":"ok"}
+{"event":"result","id":"times","text":"21"}
+{"event":"done","id":"times","status":"ok"}
+{"event":"result","id":"sum","text":"290"}
+{"event":"done","id":"sum","status":"ok"}
