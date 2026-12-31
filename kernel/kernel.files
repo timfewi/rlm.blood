@@ -1,0 +1,6 @@
+source "package.blood"
+source "src/main.blood"
+test "src/main_tests.blood"
+source "src/process.blood"
+source "src/sandbox.blood"
+test "src/sandbox_tests.blood"
