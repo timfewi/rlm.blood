@@ -46,7 +46,7 @@
 {"event":"done","id":"saved","status":"error"}
 {"event":"error","id":"folded","ename":"RequestError","evalue":"a fold must return u64","traceback":[]}
 {"event":"done","id":"folded","status":"error"}
-{"event":"error","id":"bool","ename":"RequestError","evalue":"main must return u64 or [u8]","traceback":[]}
+{"event":"error","id":"bool","ename":"RequestError","evalue":"main must return u64, [u8] or str","traceback":[]}
 {"event":"done","id":"bool","status":"error"}
 {"event":"result","id":"log-2","text":"20"}
 {"event":"done","id":"log-2","status":"ok"}
@@ -80,8 +80,17 @@
 {"event":"done","id":"slow","status":"ok"}
 {"event":"error","id":"failed","ename":"CellError","evalue":"std.Malformed { at: 0 }","traceback":[]}
 {"event":"done","id":"failed","status":"error"}
-{"event":"error","id":"crowded","ename":"MemoryError","evalue":"the lists of the cell need more than 64 MiB","traceback":[]}
+{"event":"error","id":"crowded","ename":"MemoryError","evalue":"the lists or texts of the cell need more than 64 MiB","traceback":[]}
 {"event":"done","id":"crowded","status":"error"}
 {"event":"result","id":"line","text":"ms=40"}
 {"event":"done","id":"line","status":"ok"}
 {"event":"done","id":"unchanged","status":"ok","values":{"stop":"2"}}
+{"event":"result","id":"log-3","text":"20"}
+{"event":"done","id":"log-3","status":"ok"}
+{"event":"result","id":"report","text":"line 2: ERR disk\nline 3: ERR ✓\n"}
+{"event":"done","id":"report","status":"ok"}
+{"event":"host_request","id":"host-8","data":{"type":"rlm.ask","question":"Is line 1 severe?","text":"ok"}}
+{"event":"host_request","id":"host-9","data":{"type":"rlm.ask","question":"Is line 2 severe?","text":"ERR disk"}}
+{"event":"host_request","id":"host-10","data":{"type":"rlm.ask","question":"Is line 3 severe?","text":"ERR ✓"}}
+{"event":"result","id":"named","text":"1=no 2=✓ "}
+{"event":"done","id":"named","status":"ok"}

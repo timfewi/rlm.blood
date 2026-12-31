@@ -70,7 +70,7 @@ per line on stdin. The kernel writes events to stdout.
 ```
 
 The first cell counts the two bytes equal to `E`. The second returns `4`.
-Each cell needs a `main` function returning `u64` or `[u8]`. Numbers in `args` are
+Each cell needs a `main` function returning `u64`, `[u8]` or `str`. Numbers in `args` are
 literal arguments. Strings refer to previously saved integers. An optional
 `[u8]` parameter receives the context without consuming an argument.
 
@@ -80,13 +80,44 @@ replaces that argument for the next chunk. The empty context runs once.
 Chunks may split characters or lines. Use a whole-context scan for patterns
 that span boundaries. Only a successful final result updates `save`.
 
-A `[u8]` result arrives as the `text` of the `result` event. It must be valid
-UTF-8 of at most 64 KiB and cannot be saved or used with `chunk`. For example,
-this cell returns the first line.
+A `[u8]` or `str` result arrives as the `text` of the `result` event. It must be
+valid UTF-8 of at most 64 KiB and cannot be saved or used with `chunk`. For
+example, this cell returns the first line.
 
 ```jsonl
 {"type":"execute","id":"first","code":"fn main(ctx: [u8]) -> [u8] { ctx[0..ctx.find_byte(0, ctx.len(), 10)] }"}
 ```
+
+### Build a text in a cell
+
+A `[u8]` result is a part of the context, a fixed text or an answer of the host. To
+write a text of its own, a cell returns a `str`. This one lists the lines that
+start with `ERR` with their numbers.
+
+```blood
+fn main(ctx: [u8]) -> str {
+    let report = ""
+    let line: u64 = 1
+    let pos: u64 = 0
+    while pos < ctx.len() {
+        let end = ctx.find_byte(pos, ctx.len(), 10)
+        let text: [u8] = ctx[pos..end]
+        if text.starts_with(b"ERR") {
+            let shown = text.to_str() ?? "not UTF-8"
+            report.push("line $line: $shown\n")
+        }
+        line += 1
+        pos = end + 1
+    }
+    if report.is_empty() { report.push("no errors") }
+    report
+}
+```
+
+`"$name"` and `"${n + m}"` insert a `str`, `u64`, `u8` or `bool`. A question to the
+host can be such a text too, for example `ask("Is line $line severe?", text)`. All
+texts that a cell builds share 64 MiB, and a cell that needs more ends with the
+error `MemoryError`.
 
 ### Handle errors inside a cell
 
@@ -248,9 +279,9 @@ no access to files, so it refuses one.
 | Saved integers / name | 256 / 64 bytes |
 | Chunks / arguments | 4,096 / 64 per cell |
 | Native stack limit / call depth | 8 MiB / 128 |
-| Fuel | Up to 20 billion per cell, further capped so that a cell executes about 500 billion bytes of machine code at most. Each entry consumes one unit, including each chunk. |
+| Fuel | Up to 20 billion per cell, further capped so that a cell executes about 500 billion bytes of machine code at most. Each entry consumes one unit, including each chunk. So do 256 bytes of a text that the cell builds, returns or gets as an answer. |
 | Question / text of `ask` and `try_ask` | 2 KiB / 64 KiB |
-| Lists of a cell | 64 MiB at one time, otherwise the cell ends with `MemoryError` |
+| Lists / built texts of a cell | 64 MiB each at one time, otherwise the cell ends with `MemoryError` |
 | Time limit | `timeout_ms` from 1 to 3,600,000, none by default |
 | Host reply / its error text | 64 KiB / 1 KiB |
 
@@ -278,6 +309,7 @@ answer.
 
 Fuel bounds execution work, not time. The default allows a cell to split
 64 MiB into lines and words, which took under a second. An endless cell can
-run for half a minute or longer before `fuel_exhausted`. Set a lower `fuel` to
-stop sooner by work or `timeout_ms` to stop by time. This kernel does not run
-the JIT certificate checker.
+run for half a minute before `fuel_exhausted`, and one that keeps building texts
+or lists for about half an hour. Set `timeout_ms` to stop by time or a lower
+`fuel` to stop sooner by work. This kernel does not run the JIT certificate
+checker.

@@ -47,4 +47,10 @@
 {"type":"execute","id":"crowded","code":"fn main() -> u64 {\n    let all: Vec<u64> = []\n    while true { all.push(1) }\n    0\n}","save":"stop"}
 {"type":"slice","id":"line","start":0,"end":5}
 {"type":"snapshot","id":"unchanged"}
+{"type":"context","id":"log-3","text":"ok\nERR disk\nERR ✓\n"}
+{"type":"execute","id":"report","code":"fn main(ctx: [u8]) -> str {\n    let report = \"\"\n    let line: u64 = 1\n    let pos: u64 = 0\n    while pos < ctx.len() {\n        let end = ctx.find_byte(pos, ctx.len(), 10)\n        let text: [u8] = ctx[pos..end]\n        if text.starts_with(b\"ERR\") {\n            let shown = text.to_str() ?? \"not UTF-8\"\n            report.push(\"line $line: $shown\\n\")\n        }\n        line += 1\n        pos = end + 1\n    }\n    if report.is_empty() { report.push(\"no errors\") }\n    report\n}"}
+{"type":"execute","id":"named","code":"fn main(ctx: [u8]) -> str {\n    let answers = \"\"\n    let line: u64 = 1\n    let pos: u64 = 0\n    while pos < ctx.len() {\n        let end = ctx.find_byte(pos, ctx.len(), 10)\n        let answer: [u8] = try_ask(\"Is line $line severe?\", ctx[pos..end]) ?? break\n        let shown = answer.to_str() ?? \"?\"\n        answers.push(\"$line=$shown \")\n        line += 1\n        pos = end + 1\n    }\n    answers\n}"}
+{"type":"host_reply","id":"host-8","data":{"status":"ok","result":"no"}}
+{"type":"host_reply","id":"host-9","data":{"status":"ok","result":"✓"}}
+{"type":"host_reply","id":"host-10","data":{"status":"error"}}
 {"type":"shutdown"}
