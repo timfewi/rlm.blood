@@ -127,6 +127,11 @@ replies or the wait is cancelled.
   it. See the [example](../../../README.md#build-a-text-in-a-cell). All built texts
   of a cell share 64 MiB, and a cell that needs more ends with `MemoryError`. A
   `[u8]` result is a part of the context, a literal or an answer of the host.
+- A cell can group values in a `struct`, also with methods and `mut` parameters, and
+  write a text of several lines with `"""`. In a raw string such as `r"\d $x"` or
+  `r#"a "word""#`, escapes and `$` stay as they are. A field cannot be a `[u8]` or a
+  `Vec`, and `main` cannot take or return a struct. See the
+  [example](../../../README.md#group-values-in-a-struct).
 - Functions of a cell can return an `Option` of a number or `bool`, or fail with
   an error that the caller handles, for example with `??`. If `main` fails, the
   cell ends with `CellError`. See the [example](../../../README.md#handle-errors-inside-a-cell),

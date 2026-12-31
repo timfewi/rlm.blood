@@ -231,6 +231,90 @@ test "built texts stay within their memory" {
     }
 }
 
+test "a cell groups values in structs" {
+    provide { std.Unsafe } {
+        provide { System, jit_blood.Memory, jit_blood.Code } {
+            provide { Native } {
+                let code = """
+                    @derive(Copy, Eq)
+                    struct Span { from: u64 = 0, to: Option<u64> = .None }
+                    struct Match { span: Span, name: str = "none" }
+                    fn Match.widen(mut found: Match, by: u64) -> u64 {
+                        found.span.from += by
+                        found.name.push("+$$by")
+                        found.span.from
+                    }
+                    fn first(ctx: [u8]) -> Match { Match { span: Span { to: .Some(ctx.len()) } } }
+                    fn main(ctx: [u8], by: u64) -> str {
+                        let found = first(ctx)
+                        let old = found.span
+                        let from = found.widen(by)
+                        let same = found.span == old
+                        let Match { span, name } = found.clone()
+                        "$$from $${span.from} $${span.to ?? 0} $$name $$same"
+                    }
+                    """
+                assert outcome(code, [2], 999, 0, std.bytes.of_str("abc"))? == "2 2 3 none+2 false"
+                assert outcome(code, [0], 999, 0, std.bytes.of_str("abc"))? == "0 0 3 none+0 true"
+            }
+        }
+    }
+}
+
+test "structs and mut parameters stay inside of a cell" {
+    provide { std.Unsafe } {
+        provide { System, jit_blood.Memory, jit_blood.Code } {
+            provide { Native } {
+                for code in ["struct P { a: u64 }\nfn main() -> P { P { a: 1 } }", "struct P { a: u64 }\nfn main(p: P) -> u64 { p.a }", "fn main(mut n: u64) -> u64 { n }"] {
+                    let error = (try outcome(code, [], 99, 0, [])).err()
+                    assert error is .Some(found) && found.kind == "RequestError" && found.message.starts_with("an entry function cannot")
+                }
+                let asks = "struct P { a: u64 }\nfn main() -> u64 { ask(P { a: 1 }, \"\").len() }"
+                let error = (try outcome(asks, [], 99, 0, [])).err()
+                assert error is .Some(found) && found.kind == "SourceError"
+            }
+        }
+    }
+}
+
+test "the texts of a struct count as built texts" {
+    provide { std.Unsafe } {
+        provide { System, jit_blood.Memory, jit_blood.Code } {
+            provide { Native } {
+                let code = """
+                    struct Page { text: str = "0123456789abcdef" }
+                    fn Page.double(mut page: Page) {
+                        let more = page.text.clone()
+                        page.text.push(more)
+                    }
+                    fn main(doublings: u64) -> u64 {
+                        let page = Page { }
+                        for i in 0..doublings { page.double() }
+                        page.text.len()
+                    }
+                    """
+                assert outcome(code, [21], rlm.MAX_FUEL, 0, [])? == "33554432"
+                let error = (try outcome(code, [23], rlm.MAX_FUEL, 0, [])).err()
+                assert error is .Some(found) && found.kind == "MemoryError" && found.message == "the lists or texts of the cell need more than 64 MiB"
+            }
+        }
+    }
+}
+
+test "a cell writes raw strings and strings of several lines" {
+    provide { std.Unsafe } {
+        provide { System, jit_blood.Memory, jit_blood.Code } {
+            provide { Native } {
+                let quotes = "\"\"\""
+                let code = "fn main(n: u64) -> str {\n    $quotes\n    n is $${n + 1},\n\n      \"then\" ✓\n    $quotes\n}"
+                assert outcome(code, [1], 99, 0, [])? == "n is 2,\n\n  \"then\" ✓"
+                let raw = "fn main() -> str { r##\"a \\n \"#b\" $$n\"## }"
+                assert outcome(raw, [], 99, 0, [])? == "a \\n \"#b\" $$n"
+            }
+        }
+    }
+}
+
 priv fn is_out_of_fuel(outcome: Result<str, rlm.Error>) -> bool {
     outcome is .Err(error) && error.kind == "Trap" && error.message == "fuel_exhausted"
 }
