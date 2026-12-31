@@ -82,7 +82,7 @@ test "main returns text or a number and nothing else" {
                 let context = std.bytes.of_str("abcdef")
                 assert outcome("fn main(ctx: [u8]) -> [u8] { ctx[1..3] }", [], 10, 0, context)? == "bc"
                 assert refusal(try outcome("fn main(ctx: [u8], n: u64) -> [u8] { ctx }", [0], 10, 2, context)) == "a fold must return u64"
-                assert refusal(try outcome("fn main() -> bool { true }", [], 10, 0, context)) == "main must return u64 or [u8]"
+                assert refusal(try outcome("fn main() -> bool { true }", [], 10, 0, context)) == "main must return u64, [u8] or str"
             }
         }
     }
@@ -154,7 +154,111 @@ test "lists stay within their memory" {
                 let code = "fn main(n: u64) -> u64 {\n    let v: Vec<u64> = []\n    for i in 0..n { v.push(i) }\n    v[n - 1]\n}"
                 assert outcome(code, [8_388_600], rlm.MAX_FUEL, 0, [])? == "8388599"
                 let error = (try outcome(code, [8_388_601], rlm.MAX_FUEL, 0, [])).err()
-                assert error is .Some(found) && found.kind == "MemoryError" && found.message == "the lists of the cell need more than 64 MiB"
+                assert error is .Some(found) && found.kind == "MemoryError" && found.message == "the lists or texts of the cell need more than 64 MiB"
+            }
+        }
+    }
+}
+
+/// Returns `n` bytes that the cell has built.
+const GROWING: str = """
+    fn main(n: u64) -> str {
+        let text = ""
+        for i in 0..n { text.push_byte(120) }
+        text
+    }
+    """
+
+test "a cell builds its result and its questions" {
+    provide { std.Unsafe } {
+        provide { System, jit_blood.Memory, jit_blood.Code } {
+            provide { Native } {
+                let lines = """
+                    fn row(line: u64, text: [u8]) -> str fails { std.Malformed } { "$$line: $${text.to_str()?}\\n" }
+                    fn main(ctx: [u8]) -> str {
+                        let all = ""
+                        all.push(row(1, ctx[0..3]) ?? "none ")
+                        all.push(row(2, ctx[0..1]) ?? "none ")
+                        all.push_u64(ctx.len())
+                        all
+                    }
+                    """
+                assert outcome(lines, [], 999, 0, std.bytes.of_str("✓"))? == "1: ✓\nnone 3"
+                assert outcome(r#"fn main(ctx: str) -> str { "$ctx!" }"#, [], 999, 0, std.bytes.of_str("✓"))? == "✓!"
+                let asks = """
+                    fn main(ctx: [u8]) -> str {
+                        let all = ""
+                        for i in 8..11 {
+                            let answer: [u8] = ask("line $$i", ctx)
+                            all.push(answer.to_str() ?? "?")
+                        }
+                        all
+                    }
+                    """
+                assert outcome(asks, [], 999, 0, std.bytes.of_str("✓"))? == "6 3;6 3;7 3;"
+                assert outcome(GROWING, [rlm.MAX_TEXT], rlm.MAX_FUEL, 0, [])?.len() == rlm.MAX_TEXT
+                assert refusal(try outcome(GROWING, [rlm.MAX_TEXT + 1], rlm.MAX_FUEL, 0, [])) == "text result exceeds 64 KiB"
+                assert refusal(try outcome(GROWING, [1], 999, 9, [])) == "a fold must return u64"
+            }
+        }
+    }
+}
+
+/// Doubles a text of 16 bytes and returns its length or, with `str`, the text itself.
+priv fn doubling(result: str) -> str {
+    let shown = if result == "str" { "text" } else { "text.len()" }
+    """
+        fn main(doublings: u64) -> $result {
+            let text = "0123456789abcdef"
+            for i in 0..doublings {
+                let more = text.clone()
+                text.push(more)
+            }
+            $shown
+        }
+        """
+}
+
+test "built texts stay within their memory" {
+    provide { std.Unsafe } {
+        provide { System, jit_blood.Memory, jit_blood.Code } {
+            provide { Native } {
+                assert outcome(doubling("u64"), [21], rlm.MAX_FUEL, 0, [])? == "33554432"
+                let error = (try outcome(doubling("u64"), [23], rlm.MAX_FUEL, 0, [])).err()
+                assert error is .Some(found) && found.kind == "MemoryError" && found.message == "the lists or texts of the cell need more than 64 MiB"
+            }
+        }
+    }
+}
+
+priv fn is_out_of_fuel(outcome: Result<str, rlm.Error>) -> bool {
+    outcome is .Err(error) && error.kind == "Trap" && error.message == "fuel_exhausted"
+}
+
+/// The length that the cell reports for an answer of 64 KiB.
+priv fn long_answer(fuel: u64) -> str needs { rlm.Engine } fails { rlm.Error } {
+    let job = rlm.Engine.start(rlm.Cell { code: "fn main() -> u64 { ask(b\"q\", b\"text\").len() }", args: [], fuel, chunk: 0 }, "")?
+    defer rlm.Engine.stop(job)
+    assert rlm.Engine.next(job)? is .Asked { .. }
+    rlm.Engine.answer(job, std.bytes.of_str("x".repeat(rlm.MAX_TEXT)))?
+    if rlm.Engine.next(job)? is .Returned(.Number(length)) { return "$length" }
+    fail rlm.invalid("not a number")
+}
+
+test "256 bytes of a text cost one unit of fuel" {
+    provide { std.Unsafe } {
+        provide { System, jit_blood.Memory, jit_blood.Code } {
+            provide { Native } {
+                assert is_out_of_fuel(try outcome(doubling("u64"), [12], 400, 0, []))
+                assert outcome(doubling("u64"), [12], 600, 0, [])? == "65536"
+                assert is_out_of_fuel(try outcome(doubling("str"), [12], 600, 0, []))
+                assert outcome(doubling("str"), [12], 800, 0, [])? == "0123456789abcdef".repeat(4096)
+                let context = std.bytes.of_str("x".repeat(rlm.MAX_TEXT))
+                let part = "fn main(ctx: [u8]) -> [u8] { ctx }"
+                assert is_out_of_fuel(try outcome(part, [], 200, 0, context))
+                assert outcome(part, [], 300, 0, context)?.len() == rlm.MAX_TEXT
+                assert is_out_of_fuel(try long_answer(200))
+                assert long_answer(300)? == "65536"
             }
         }
     }

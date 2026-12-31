@@ -55,8 +55,8 @@ is missing, use the end of the document. For `slice` and `spawn`, check that
   boundaries and set `"append":true` after the first frame. Keep each encoded
   frame within 1 MiB and the accumulated context within 64 MiB. Recompute
   offsets after replacement because saved numbers survive.
-- Each `execute` needs a complete `main` returning `u64` or `[u8]`. A `[u8]`
-  result arrives as `result.text`. It must be UTF-8 of at most 64 KiB and
+- Each `execute` needs a complete `main` returning `u64`, `[u8]` or `str`. A text
+  arrives as `result.text`. It must be UTF-8 of at most 64 KiB and
   cannot be saved or used with `chunk`. The optional `[u8]`
   context consumes no argument. In `args`, numbers are literal and strings
   resolve saved values. Only a successful cell updates `save`. Send
@@ -122,9 +122,11 @@ replies or the wait is cancelled.
   to select Blood, skip Python bootstrap and expose the extra requests.
   There is no built-in provider or child scheduler, and the host stores snapshots.
 - Cells accept the [pinned JIT subset](../../../vendor/jit-blood/README.md#supported-language).
-  There are no imports, shell commands, file or network access. A `[u8]`
-  result is a part of the context, a literal or an answer of the host. A cell
-  cannot build new text.
+  There are no imports, shell commands, file or network access.
+- A cell can build a `str` with `"line $line"` and `push` and return it or ask with
+  it. See the [example](../../../README.md#build-a-text-in-a-cell). All built texts
+  of a cell share 64 MiB, and a cell that needs more ends with `MemoryError`. A
+  `[u8]` result is a part of the context, a literal or an answer of the host.
 - Functions of a cell can return an `Option` of a number or `bool`, or fail with
   an error that the caller handles, for example with `??`. If `main` fails, the
   cell ends with `CellError`. See the [example](../../../README.md#handle-errors-inside-a-cell),
@@ -138,8 +140,11 @@ replies or the wait is cancelled.
   Either way the context and saved values stay. Time spent waiting for an
   answer to `ask` does not count.
   Set `fuel` on `execute` to limit work across all chunks (at most 20 billion
-  units, further capped by image size). With the default, an endless cell can run
-  for half a minute or longer.
+  units, further capped by image size). Every 256 bytes of a text that a cell
+  builds, returns or gets as an answer cost one unit as well, so a result of
+  64 KiB needs 256. With the default, an endless cell can run
+  for half a minute, and one that keeps building texts or lists for about half an
+  hour, so set `timeout_ms`.
   Seccomp filters keep the kernel and its cells away from files, networks and
   other programs, but do not limit memory. The JIT certificate checker does not run.
 - On `error`, inspect `ename` and `evalue`. For an identified request, read

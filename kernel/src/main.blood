@@ -48,8 +48,8 @@ priv fn describe(error: jit_blood.ErrorType, values: [u64]) -> str {
 /// Each entry is free in the JIT so reserve one unit for it here.
 priv fn evaluate(channel: i32, cell: rlm.Cell, context: [u8]) -> rlm.Output needs { System, jit_blood.Memory, jit_blood.Code, std.Unsafe } fails { rlm.Error, jit_blood.SourceError, jit_blood.UnknownEntry, jit_blood.Unsupported, jit_blood.BadArguments, jit_blood.BadAnswer, std.os.Errno } {
     let image = jit_blood.lower_with(cell.code, host_functions(cell.code))?.image("main")?
-    let is_text = image.result_type() == .Bytes
-    if !is_text && image.result_type() != .U64 { fail rlm.invalid("main must return u64 or [u8]") }
+    let is_text = image.result_type() == .Bytes || image.result_type() == .Text
+    if !is_text && image.result_type() != .U64 { fail rlm.invalid("main must return u64, [u8] or str") }
     if is_text && cell.chunk > 0 { fail rlm.invalid("a fold must return u64") }
     let limit = image.fuel_for(WORK_LIMIT) ?? fail rlm.invalid("image exceeds work limit")
     let fuel = std.num.min(limit, cell.fuel)
@@ -66,7 +66,7 @@ priv fn evaluate(channel: i32, cell: rlm.Cell, context: [u8]) -> rlm.Output need
             .Returned(value) => value
             .Failed(error) => fail rlm.Error { kind: "CellError", message: describe(errors[error], report.fields()) }
             .Trapped(trap) => fail rlm.Error { kind: "Trap", message: trap.name() }
-            .OutOfMemory => fail rlm.Error { kind: "MemoryError", message: "the lists of the cell need more than 64 MiB" }
+            .OutOfMemory => fail rlm.Error { kind: "MemoryError", message: "the lists or texts of the cell need more than 64 MiB" }
         }
         if is_text {
             if report.text().len() > rlm.MAX_TEXT { fail rlm.invalid("text result exceeds 64 KiB") }
