@@ -35,8 +35,11 @@ const DIE_WITH_PARENT: i32 = 1
 const NUMBER: u8 = 'n'
 const TEXT: u8 = 't'
 const QUESTION: u8 = 'q'
+/// A question whose refusal the cell takes.
+const ATTEMPT: u8 = 'p'
 const FAILURE: u8 = 'f'
 const ANSWER: u8 = 'a'
+const REFUSAL: u8 = 'r'
 
 priv fn lost() -> rlm.Error { rlm.Error { kind: "ProcessError", message: "the cell process ended unexpectedly" } }
 
@@ -83,15 +86,17 @@ priv fn take(channel: i32) -> Packet needs { System } fails { rlm.Error } {
 
 priv fn text_of(bytes: [u8]) -> str fails { rlm.Error } { std.text.from_utf8_slice(bytes) ?? fail lost() }
 
-/// Ask the host from inside a cell and wait for its answer.
-priv fn ask(channel: i32, question: [u8], text: [u8]) -> Vec<u8> needs { System } fails { rlm.Error } {
+/// Ask the host from inside a cell and wait for its answer. None is a refusal, which only follows
+/// an `ATTEMPT`.
+priv fn ask(channel: i32, manner: u8, question: [u8], text: [u8]) -> Option<Vec<u8>> needs { System } fails { rlm.Error } {
     if question.is_empty() || question.len() > rlm.MAX_QUESTION { fail rlm.invalid("ask needs a question of 1 to 2048 bytes") }
     if text.len() > rlm.MAX_TEXT { fail rlm.invalid("ask takes at most 64 KiB of text") }
     if !std.bytes.is_valid_utf8(question) || !std.bytes.is_valid_utf8(text) { fail rlm.invalid("ask needs valid UTF-8") }
-    put(channel, QUESTION, question, text)?
+    put(channel, manner, question, text)?
     let Packet { kind, tail, .. } = take(channel)?
+    if kind == REFUSAL && manner == ATTEMPT { return .None }
     if kind != ANSWER { fail lost() }
-    tail
+    .Some(move tail)
 }
 
 /// Run the cell in the child and report how it ended.
@@ -157,7 +162,7 @@ priv fn wait(job: rlm.Job, limit: Option<u64>, watches_input: bool) -> rlm.Wake 
 /// Take the message in which the cell ends or asks.
 priv fn next(job: rlm.Job) -> rlm.Step needs { System } fails { rlm.Error } {
     let Packet { kind, head, tail } = take(job.channel)?
-    if kind == QUESTION { return .Asked { question: text_of(head)?, text: text_of(tail)? } }
+    if kind == QUESTION || kind == ATTEMPT { return .Asked { question: text_of(head)?, text: text_of(tail)?, takes_refusal: kind == ATTEMPT } }
     if kind == NUMBER { return .Returned(.Number(std.num.parse_u64(text_of(tail)?) ?? fail lost())) }
     if kind == TEXT { return .Returned(.Text(move tail)) }
     if kind == FAILURE { fail rlm.Error { kind: text_of(head)?, message: text_of(tail)? } }

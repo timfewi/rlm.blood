@@ -106,7 +106,9 @@ replies or the wait is cancelled.
   answer itself as `result`, best as a JSON string. One request is open at a time.
   See the [example](../../../README.md#ask-from-inside-a-cell).
 - To refuse a request, send another `status` and explain it in `data.error`.
-  That ends an asking cell. The context and all saved values stay.
+  That ends a cell that used `ask`. The context and all saved values stay. A cell
+  that used `try_ask(question, text)` gets the error `Refused` and can go on, for
+  example with `?? break` to return what it has so far.
 - To poll, send `{"type":"collect","id":"poll","target":"reader"}`.
   Handle the new `rlm.collect` host request the same way. Its timeout is zero.
   The kernel does not limit the number of requests. The host owns that budget.
@@ -124,9 +126,13 @@ replies or the wait is cancelled.
   result is a part of the context, a literal or an answer of the host. A cell
   cannot build new text.
 - Functions of a cell can return an `Option` of a number or `bool`, or fail with
-  an error of their own. `main` has to handle both, for example with `??`. See
-  the [example](../../../README.md#handle-errors-inside-a-cell), which reads
-  numbers from lines. `std.num.parse_u64` does not take a part of the context.
+  an error that the caller handles, for example with `??`. If `main` fails, the
+  cell ends with `CellError`. See the [example](../../../README.md#handle-errors-inside-a-cell),
+  which reads numbers from lines with `std.num.parse_u64`.
+- A `Vec` of `u64`, `u8` or `bool` holds values while a cell runs, for example the
+  start of each line. `main` cannot take or return one. All lists of a cell share
+  64 MiB, and a cell that needs more ends with `MemoryError`. Like `CellError`, this
+  keeps the context and all saved values.
 - To stop a cell, send `{"type":"interrupt","id":"ID"}` with the ID of its
   `execute`, or set `timeout_ms` (1 to 3,600,000) on the `execute` beforehand.
   Either way the context and saved values stay. Time spent waiting for an
@@ -142,7 +148,7 @@ replies or the wait is cancelled.
   usable. A framing error with `id:null` has no matching `done`.
 
 See the [resource limits](../../../README.md#limits) for sizing requests.
-To embed the library, supply `rlm.Engine` with `start`, `wait`, `next`, `answer`
-and `stop`, `std.sys.Clock` and `std.sys.Stdio` to `rlm.serve()`.
+To embed the library, supply `rlm.Engine` with `start`, `wait`, `next`, `answer`,
+`refuse` and `stop`, `std.sys.Clock` and `std.sys.Stdio` to `rlm.serve()`.
 The [test engine](../../../rlm/src/session_tests.blood) shows how to simulate
 a session. Its `length` and `identity` shortcuts work only in tests.
