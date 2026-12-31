@@ -185,6 +185,53 @@ struct, but no `[u8]` and no `Vec`. Reading a struct does not copy it, but a sec
 variable for one with a `str` needs `clone()`. `main` cannot take or return a struct and
 has no `mut` parameters.
 
+### Tell cases apart with an enum
+
+An enum lists the cases that a value can be, each with fields of its own. This cell
+sorts lines such as `ms=40`, `ERR disk full` and anything else, and `match` handles
+each case.
+
+```blood
+enum Line { Time(u64), Failed { reason: str }, Other }
+
+fn number(text: [u8]) -> u64 fails { std.Malformed, std.Overflow } {
+    std.num.parse_u64(std.text.from_utf8_slice(text)?)?
+}
+
+fn read(text: [u8]) -> Line {
+    if text.starts_with(b"ms=") {
+        let ms = number(text[3..text.len()]) ?? return .Other
+        return .Time(ms)
+    }
+    if text.starts_with(b"ERR ") {
+        return .Failed { reason: text[4..text.len()].to_str() ?? "not UTF-8" }
+    }
+    .Other
+}
+
+fn main(ctx: [u8]) -> str {
+    let total: u64 = 0
+    let other: u64 = 0
+    let failed = ""
+    let pos: u64 = 0
+    while pos < ctx.len() {
+        let end = ctx.find_byte(pos, ctx.len(), 10)
+        match read(ctx[pos..end]) {
+            .Time(ms) => { total += ms }
+            .Failed { reason } => { failed.push(" $reason;") }
+            .Other => { other += 1 }
+        }
+        pos = end + 1
+    }
+    "$total ms, $other other lines, failed:$failed"
+}
+```
+
+A `match` needs an arm for each case, or `_` for the rest, and works for an enum or an
+`Option`, not for numbers or texts. `if line is .Time(ms)` tests for one case. Fields can
+have the same types as in a struct, and a text that should outlive a change of its enum
+needs `clone()`. `main` cannot take or return an enum, and an enum cannot be an error.
+
 ### Handle errors inside a cell
 
 A function can return an `Option` or fail with an error of its own or of `std`,

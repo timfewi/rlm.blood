@@ -132,6 +132,9 @@ replies or the wait is cancelled.
   `r#"a "word""#`, escapes and `$` stay as they are. A field cannot be a `[u8]` or a
   `Vec`, and `main` cannot take or return a struct. See the
   [example](../../../README.md#group-values-in-a-struct).
+- An `enum` tells cases apart, each with fields of its own, and `match` needs an arm for
+  each case or `_`. It works for an enum or an `Option`, not for numbers or texts. See the
+  [example](../../../README.md#tell-cases-apart-with-an-enum).
 - Functions of a cell can return an `Option` of a number or `bool`, or fail with
   an error that the caller handles, for example with `??`. If `main` fails, the
   cell ends with `CellError`. See the [example](../../../README.md#handle-errors-inside-a-cell),

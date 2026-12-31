@@ -72,6 +72,10 @@
 {"event":"done","id":"instant","status":"ok"}
 {"event":"result","id":"first","text":"2 requests took 0 ms.\nLine 1 was the slowest with 0 ms."}
 {"event":"done","id":"first","status":"ok"}
+{"event":"result","id":"mixed","text":"46"}
+{"event":"done","id":"mixed","status":"ok"}
+{"event":"result","id":"cases","text":"42 ms, 2 other lines, failed: disk full; no route;"}
+{"event":"done","id":"cases","status":"ok"}
 {"event":"result","id":"times","text":"21"}
 {"event":"done","id":"times","status":"ok"}
 {"event":"result","id":"sum","text":"290"}

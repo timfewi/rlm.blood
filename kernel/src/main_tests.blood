@@ -261,11 +261,78 @@ test "a cell groups values in structs" {
     }
 }
 
-test "structs and mut parameters stay inside of a cell" {
+test "a cell tells cases apart with enums" {
     provide { std.Unsafe } {
         provide { System, jit_blood.Memory, jit_blood.Code } {
             provide { Native } {
-                for code in ["struct P { a: u64 }\nfn main() -> P { P { a: 1 } }", "struct P { a: u64 }\nfn main(p: P) -> u64 { p.a }", "fn main(mut n: u64) -> u64 { n }"] {
+                let code = """
+                    @derive(Copy, Eq)
+                    enum Kind { Small, Large }
+                    enum Item { Empty, Count(u64), Word { text: str, kind: Kind = .Small } }
+                    fn Item.grow(mut item: Item) {
+                        item = match item {
+                            .Empty => .Count(1)
+                            .Count(n) => .Word { text: "n$$n" }
+                            .Word { text, .. } => .Word { text: "$$text!", kind: .Large }
+                        }
+                    }
+                    fn main(steps: u64) -> str {
+                        let item = Item.Empty
+                        for i in 0..steps { item.grow() }
+                        if item is .Word { text, kind } && kind == .Large { return "large $$text" }
+                        let .Word { text, .. } = item else { return "no word" }
+                        "small $$text"
+                    }
+                    """
+                assert outcome(code, [1], 999, 0, [])? == "no word"
+                assert outcome(code, [2], 999, 0, [])? == "small n1"
+                assert outcome(code, [4], 999, 0, [])? == "large n1!!"
+            }
+        }
+    }
+}
+
+test "a match with one arm still runs its call" {
+    provide { std.Unsafe } {
+        provide { System, jit_blood.Memory, jit_blood.Code } {
+            provide { Native } {
+                let code = """
+                    enum Next { At(u64) }
+                    struct Point { x: u64 }
+                    fn next(mut n: u64) -> Next {
+                        n += 1
+                        Next.At(n)
+                    }
+                    fn main(n: u64) -> u64 {
+                        let count = n
+                        let point = Point { x: 5 }
+                        let x = (match next(mut count) { .At(_) => point }).x
+                        x * 10 + count
+                    }
+                    """
+                assert outcome(code, [2], 999, 0, [])? == "53"
+            }
+        }
+    }
+}
+
+test "a cell names the case that a match misses" {
+    provide { std.Unsafe } {
+        provide { System, jit_blood.Memory, jit_blood.Code } {
+            provide { Native } {
+                let code = "enum E { A, B }\nfn main(n: u64) -> u64 {\n    let e: E = if n == 0 { .A } else { .B }\n    match e { .A => 1 }\n}"
+                let error = (try outcome(code, [0], 99, 0, [])).err()
+                assert error is .Some(found) && found.kind == "SourceError" && found.message.contains("misses `.B`")
+            }
+        }
+    }
+}
+
+test "structs, enums and mut parameters stay inside of a cell" {
+    provide { std.Unsafe } {
+        provide { System, jit_blood.Memory, jit_blood.Code } {
+            provide { Native } {
+                for code in ["struct P { a: u64 }\nfn main() -> P { P { a: 1 } }", "struct P { a: u64 }\nfn main(p: P) -> u64 { p.a }", "enum E { A }\nfn main() -> E { .A }", "enum E { A }\nfn main(e: E) -> u64 { 1 }", "fn main(mut n: u64) -> u64 { n }"] {
                     let error = (try outcome(code, [], 99, 0, [])).err()
                     assert error is .Some(found) && found.kind == "RequestError" && found.message.starts_with("an entry function cannot")
                 }
@@ -294,6 +361,32 @@ test "the texts of a struct count as built texts" {
                     }
                     """
                 assert outcome(code, [21], rlm.MAX_FUEL, 0, [])? == "33554432"
+                let error = (try outcome(code, [23], rlm.MAX_FUEL, 0, [])).err()
+                assert error is .Some(found) && found.kind == "MemoryError" && found.message == "the lists or texts of the cell need more than 64 MiB"
+            }
+        }
+    }
+}
+
+test "the texts of an enum count as built texts" {
+    provide { std.Unsafe } {
+        provide { System, jit_blood.Memory, jit_blood.Code } {
+            provide { Native } {
+                let code = """
+                    enum Page { Empty, Text(str) }
+                    fn double(page: Page) -> Page {
+                        match page {
+                            .Empty => .Text("0123456789abcdef")
+                            .Text(text) => .Text("$$text$$text")
+                        }
+                    }
+                    fn main(doublings: u64) -> u64 {
+                        let page = double(.Empty)
+                        for i in 0..doublings { page = double(page) }
+                        if page is .Text(text) { text.len() } else { 0 }
+                    }
+                    """
+                assert outcome(code, [20], rlm.MAX_FUEL, 0, [])? == "16777216"
                 let error = (try outcome(code, [23], rlm.MAX_FUEL, 0, [])).err()
                 assert error is .Some(found) && found.kind == "MemoryError" && found.message == "the lists or texts of the cell need more than 64 MiB"
             }
