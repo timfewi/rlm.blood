@@ -12,7 +12,7 @@ to select the kernel, skip the Python bootstrap and expose the Blood requests.
 
 ## Try the library
 
-Use `nix develop` on Linux x86-64, or install [Blood 0.0.26](https://github.com/anomalyco/blood/releases/tag/v0.0.26),
+Use `nix develop` on Linux x86-64, or install [Blood 0.0.30](https://github.com/anomalyco/blood/releases/tag/v0.0.30),
 Clang 16 or newer, Bash and Just. The session tests supply a deterministic
 engine and simulated host replies. They require no credentials and never run
 native code. The workspace includes jit-blood as a Git submodule, so check it
