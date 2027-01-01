@@ -13,12 +13,12 @@
         system:
         let
           pkgs = nixpkgs.legacyPackages.${system};
-          version = "0.0.26";
+          version = "0.0.30";
           release =
             {
               x86_64-linux = {
                 arch = "x86_64";
-                hash = "sha256-SNhVlUCDERKuNdVpnbmQ7sUXZWbu6OOsKVBf005iweY=";
+                hash = "sha256-Y0cJpd89zqC2kirW1IxCbP6SmH8UV8ShPmeKtJFc8as=";
               };
             }
             .${system} or (throw "No Blood ${version} release configured for ${system}");
