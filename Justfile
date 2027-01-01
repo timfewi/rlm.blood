@@ -32,7 +32,7 @@ test-kernel *args:
 [group('Development')]
 build:
     @mkdir -p build
-    @blood --frozen build rlm_kernel.main -o build/rlm-blood
+    @blood --frozen build rlm_kernel.main -o build/rlm-blood >&2
 
 # ── Checks ────────────────────────────────────────────────────────────────────
 
@@ -52,8 +52,8 @@ fmt-check:
 
 # Run the synthetic transcript and compare every event.
 [group('Checks')]
-smoke: build
-    @build/rlm-blood < tests/session.jsonl | diff -u tests/expected.jsonl -
+smoke:
+    @just start < tests/session.jsonl | diff -u tests/expected.jsonl -
 
 # Include formatting, native tests, the transcript and the flake.
 [group('Checks')]

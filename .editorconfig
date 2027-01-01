@@ -17,5 +17,8 @@ trim_trailing_whitespace = false
 [Justfile]
 indent_size = 4
 
+[Makefile]
+indent_style = tab
+
 [*.blood]
 indent_size = 4
