@@ -12,17 +12,29 @@ to select the kernel, skip the Python bootstrap and expose the Blood requests.
 
 ## Try the library
 
-Use `nix develop` on Linux x86-64, or install [Blood 0.0.30](https://github.com/anomalyco/blood/releases/tag/v0.0.30),
-Clang 16 or newer, Bash and Just. The session tests supply a deterministic
-engine and simulated host replies. They require no credentials and never run
-native code. The workspace includes jit-blood as a Git submodule, so check it
-out once with `just setup`.
+On Linux x86-64, use Nix with flakes enabled. The [flake](flake.nix) and
+[lock file](flake.lock) pin Blood, Clang, Just, GNU Make and the formatting tools.
+Run these commands from the repository root.
 
 ```sh
 nix develop
 just setup
 just check
 ```
+
+`just setup` checks out the pinned jit-blood submodule once after cloning.
+`just check` validates the workspace, runs the linter and tests the session
+library. The tests use a deterministic engine and simulated host replies.
+They require no credentials and never run native cells.
+
+After setup, you can also run `nix develop -c just check` from the repository
+root. Use `just verify` in the shell for the full suite, including formatting,
+native tests, the kernel build, the sample session and the flake check.
+
+The [Makefile](Makefile) forwards targets to the same Just recipes. Run
+`make` to list them or `make setup check` to get started. If you have GNU Make
+on your PATH, you can run these commands outside the shell too. For test
+filters, use `just test -k TEXT` in the shell.
 
 ## Build the native kernel
 

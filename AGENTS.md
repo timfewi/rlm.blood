@@ -22,11 +22,12 @@ before changing message formats.
 For running a session or integrating a host, see the
 [rlm-blood skill](.agents/skills/rlm-blood/SKILL.md) for examples and current limits.
 
-Enter `nix develop` or install the Blood version pinned in `flake.nix` and
-Clang. See `.agents/skills/blood/SKILL.md` for language references.
+On Linux x86-64, run `nix develop` from the repository root to use the pinned
+toolchain. Run `just setup` once after cloning to fetch the JIT submodule.
+See `.agents/skills/blood/SKILL.md` for language references.
+
 Run `just test` while iterating and `just check` before submitting a patch.
-Run `just setup` once after cloning. For native changes, run `just test-kernel`
-and `just build` as well.
+For native changes, run `just test-kernel` and `just build` as well.
 After you add, move or remove a `.blood` file or update the submodule, adjust the
 lists `*.files` and check them with the `plan` command from README.md.
 
