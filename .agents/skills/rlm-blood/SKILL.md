@@ -23,7 +23,8 @@ and private host data out of the guest. If isolation is unavailable, use the
 [expected events](../../../tests/expected.jsonl) to explain the flow.
 
 1. Start `build/rlm-blood` in the execution environment. Keep stdin open.
-   Expect `{"event":"ready","protocol":3,"language":"blood"}` on stdout.
+   Expect a `ready` event with `"protocol":3` and `"language":"blood"` on stdout.
+   Since 0.1.12 its `features` list what cells can do.
 2. Send one UTF-8 JSON object per line and flush. Use a fresh string `id`
    (1–128 bytes) per request. Keep diagnostics on stderr.
 3. Read through the matching `done` before sending another request. Handle
@@ -105,6 +106,12 @@ replies or the wait is cancelled.
   with `question` and `text` while the `execute` is still open. Reply with the
   answer itself as `result`, best as a JSON string. One request is open at a time.
   See the [example](../../../README.md#ask-from-inside-a-cell).
+- A cell with many questions puts them with `ask_later(question, text) -> u64` and takes
+  each answer once with `answer_to(number)`, or with `try_answer_to(number)` to handle a
+  refusal. Set `"parallel":8` on the `execute` to get up to 8 of them (at most 64) before
+  the first reply. Without `parallel` they arrive one at a time. Replies can come in any order.
+  If you write more than 4 MiB of other requests at once, read events meanwhile. The `done`
+  of the cell settles all open questions. See the [example](../../../README.md#ask-many-questions-at-once).
 - To refuse a request, send another `status` and explain it in `data.error`.
   That ends a cell that used `ask`. The context and all saved values stay. A cell
   that used `try_ask(question, text)` gets the error `Refused` and can go on, for
@@ -162,6 +169,7 @@ replies or the wait is cancelled.
 
 See the [resource limits](../../../README.md#limits) for sizing requests.
 To embed the library, supply `rlm.Engine` with `start`, `wait`, `next`, `answer`,
-`refuse` and `stop`, `std.sys.Clock` and `std.sys.Stdio` to `rlm.serve()`.
+`refuse` and `stop`, best also `wait_output`, `std.sys.Clock` and `std.sys.Stdio` to `rlm.serve()`, or to
+`rlm.serve_as()` to name a version and features in the `ready` event.
 The [test engine](../../../rlm/src/session_tests.blood) shows how to simulate
 a session. Its `length` and `identity` shortcuts work only in tests.

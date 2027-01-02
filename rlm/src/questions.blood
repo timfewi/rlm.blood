@@ -1,0 +1,58 @@
+namespace rlm
+
+/// The number of a question that the cell put with `ask` and waits for. The others count from 0.
+const DIRECT: u64 = std.u64.MAX
+
+priv struct Question { number: u64, question: str, text: str }
+
+/// The questions of one cell whose answers it has not taken yet. The host gets them in their
+/// order and up to `parallel` at a time. The rest waits here.
+priv struct Questions {
+    parallel: u64
+    /// How many questions the cell put with `ask_later`.
+    posted: u64 = 0
+    waiting: std.VecDeque<Question>
+    /// The numbers of the questions at the host by the ID of their `host_request`.
+    sent: Map<str, u64>
+    unanswered: Set<u64>
+    answers: Map<u64, Result<str, str>>
+}
+
+priv fn new_questions(parallel: u64) -> Questions {
+    Questions {
+        parallel
+        waiting: std.VecDeque.new<Question>()
+        sent: Map.new<str, u64>()
+        unanswered: Set.new<u64>()
+        answers: Map.new<u64, Result<str, str>>()
+    }
+}
+
+priv fn add_question(mut questions: Questions, number: u64, move question: str, move text: str) fails { Error } {
+    if question.is_empty() || question.len() > MAX_QUESTION || text.len() > MAX_TEXT {
+        fail invalid("the question of the cell is outside the limits")
+    }
+    if questions.unanswered.len() + questions.answers.len() == MAX_OPEN {
+        fail invalid(TOO_MANY_OPEN)
+    }
+    let _ = questions.unanswered.insert(number)
+    questions.waiting.push_back(Question { number, question, text })
+}
+
+/// Whether the cell can still take the answer to this question.
+priv fn is_open(questions: Questions, number: u64) -> bool {
+    questions.unanswered.contains(number) || questions.answers.contains(number)
+}
+
+/// The next question that the host may get now.
+priv fn next_question(mut questions: Questions) -> Option<Question> {
+    if questions.sent.len() >= questions.parallel { return .None }
+    questions.waiting.pop_front()
+}
+
+/// Keep what the host answered to one of its questions, or why it refused.
+priv fn keep_answer(mut questions: Questions, token: str, move answer: Result<str, str>) {
+    let .Some(number) = questions.sent.remove(token) else { return }
+    let _ = questions.unanswered.remove(number)
+    questions.answers.insert(number, move answer)
+}

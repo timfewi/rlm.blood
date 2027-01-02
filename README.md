@@ -278,11 +278,23 @@ all saved values.
 
 ## Protocol
 
-The handshake is `{"event":"ready","protocol":3,"language":"blood"}`.
+The kernel starts with this handshake. `features` lists what its cells can do, so a host
+can choose its instructions for the model without knowing the build.
+
+```jsonl
+{"event":"ready","protocol":3,"language":"blood","version":"0.1.12","features":["ask","try_ask","ask_later","lists","texts","structs","enums"]}
+```
+
+Kernels before 0.1.12 send neither `version` nor `features`. A host should ignore fields
+and features that it does not know. The list tells what a kernel can do, not that somebody
+tested this build.
+
 Use a unique string ID of 1–128 bytes for each request. Send one request at
 a time. Results carry text, errors carry a name and message, and `done`
 completes the request. Invalid frames without a usable ID produce an error
 with a null ID. EOF or `shutdown` ends the session and discards all state.
+The kernel ignores all lines behind a `shutdown`, except an `interrupt` for the cell that
+still computes.
 [Take a snapshot](#continue-a-session-later) first to continue later.
 `shutdown` and `interrupt` get no `done` of their own, even with an ID. A host
 request that is still pending then ends with an error and its own `done`.
@@ -291,7 +303,7 @@ request that is still pending then ends with an error and its own `done`.
 | --- | --- |
 | `context` | `text` replaces the context. Set `append` to true to extend it. Returns the byte count. Saved integers survive replacement. |
 | `slice` | `start` inclusive and `end` exclusive, each a byte offset or a saved name. Both must fall on UTF-8 boundaries. |
-| `execute` | `code` and optional `args`, `chunk`, `save`, `fuel`, `timeout_ms`. A compile error, trap or time limit leaves the session usable. The cell can call `ask` and `try_ask`. |
+| `execute` | `code` and optional `args`, `chunk`, `save`, `fuel`, `timeout_ms`, `parallel`. A compile error, trap or time limit leaves the session usable. The cell can [ask the host](#ask-from-inside-a-cell), and `parallel` sets how many questions the host takes at a time. |
 | `list_names` | Returns saved names on the `done` event. |
 | `snapshot` | Returns all saved integers as `values` on the `done` event. |
 | `restore` | `values` from a snapshot replaces all saved integers. Returns their names on the `done` event. |
@@ -364,6 +376,59 @@ cell can ask again after a refusal, so stop one that does not give up with an
 `interrupt`. A cell that calls `ask` or
 `try_ask` cannot define a function of that name, and `Refused` belongs to `try_ask`.
 
+#### Ask many questions at once
+
+With `ask`, a cell waits for each answer before it puts the next question. A cell that
+has many of them puts them with `ask_later(question: [u8], text: [u8]) -> u64`, which
+returns at once with the number of the question, counted from 0. `answer_to(number: u64)
+-> [u8]` then waits for its answer. This cell asks about all lines and reports in their order.
+
+```blood
+fn main(ctx: [u8]) -> str {
+    let count: u64 = 0
+    let pos: u64 = 0
+    while pos < ctx.len() {
+        let end = ctx.find_byte(pos, ctx.len(), 10)
+        let _ = ask_later(b"Is this severe? Answer yes or no.", ctx[pos..end])
+        count += 1
+        pos = end + 1
+    }
+    let report = ""
+    for number in 0..count {
+        let answer = answer_to(number)
+        let shown = answer.to_str() ?? "?"
+        report.push("line ${number + 1}: $shown\n")
+    }
+    report
+}
+```
+
+The host decides with `parallel` on the `execute` how many of these questions it takes
+at a time, from 1 to 64. The kernel keeps the others back and sends the next one after each
+reply. It looks at replies only while the cell waits in `answer_to` or `ask`, so a cell
+should put its questions before it computes for long. Without the field there is only one
+at a time, so a host that answers one after the other needs no change. With `"parallel":2`
+the host gets two requests before it replies.
+
+```jsonl
+{"event":"host_request","id":"host-1","data":{"type":"rlm.ask","question":"Is this severe? Answer yes or no.","text":"ok"}}
+{"event":"host_request","id":"host-2","data":{"type":"rlm.ask","question":"Is this severe? Answer yes or no.","text":"ERR disk"}}
+{"type":"host_reply","id":"host-2","data":{"status":"ok","result":"yes"}}
+```
+
+Replies can come in any order. A host may write them, or an `interrupt`, before it reads
+on, because the kernel keeps reading while its output waits. In that time it takes one reply
+to each question and at least 4 MiB or 65,536 lines of other requests. A host that writes
+more at once has to read events meanwhile, for example in a thread of its own. When the cell ends, with or without an error, its `done` also
+settles the questions that are still open. The host can cancel them, and the kernel ignores
+late replies.
+
+A cell can take each answer once and leave others. If the host refuses a question,
+`answer_to` ends the cell with the reason. `try_answer_to(number)` fails with `Refused`
+instead, as `try_ask` does. Up to 1,024 questions can be open, which means that the cell has
+not taken their answers yet. A cell with more of them takes some answers in between. In a
+cell with `chunk`, the numbers go on across all chunks.
+
 The host must enforce permissions, recursion depth and model budgets,
 including the number of requests per session.
 The kernel has no provider, shell or Python imports, and it never writes to disk.
@@ -405,7 +470,8 @@ no access to files, so it refuses one.
 | Chunks / arguments | 4,096 / 64 per cell |
 | Native stack limit / call depth | 8 MiB / 128 |
 | Fuel | Up to 20 billion per cell, further capped so that a cell executes about 500 billion bytes of machine code at most. Each entry consumes one unit, including each chunk. So do 256 bytes of a text that the cell builds, returns or gets as an answer. |
-| Question / text of `ask` and `try_ask` | 2 KiB / 64 KiB |
+| Question / text of `ask`, `try_ask` and `ask_later` | 2 KiB / 64 KiB |
+| Questions of a cell at the host / open | 1 to 64, set by `parallel` / 1,024 |
 | Lists / built texts of a cell | 64 MiB each at one time, otherwise the cell ends with `MemoryError` |
 | Time limit | `timeout_ms` from 1 to 3,600,000, none by default |
 | Host reply / its error text | 64 KiB / 1 KiB |
@@ -421,12 +487,16 @@ values, so the session goes on with the next request.
 ```
 
 After `timeout_ms` the cell ends with the error `Timeout`. The limit counts from
-the start of the cell and includes compilation. Waiting for an answer to `ask`
-does not count. An `interrupt` ends the cell at once with the error `Interrupted`
-and overtakes the lines that wait behind a computing cell, at least up to 4 MiB
-and 65,536 lines. All other requests, `shutdown` and the end of the input wait
-until the cell has ended. While a cell waits for an answer, the kernel refuses
-other requests at once, so an `interrupt` has nothing to overtake.
+the start of the cell and includes compilation. Once it is over, the kernel looks a last
+time, and a result that is there by then counts. The clock stands still from the moment a
+cell needs an answer until it has it, and as long as the host leaves the output of a
+computing cell unread. A cell without time left gets no more answers.
+
+An `interrupt` ends the cell at once with the error `Interrupted` and overtakes the lines
+that wait behind a computing cell, at least up to 4 MiB and 65,536 lines. All other
+requests, `shutdown` and the end of the input wait until the cell has ended. While a
+cell waits for an answer, the kernel refuses other requests at once, so an `interrupt`
+has nothing to overtake.
 
 If the process of a cell dies, for example because the system runs out of
 memory, the cell ends with the error `ProcessError`, also while it waits for an

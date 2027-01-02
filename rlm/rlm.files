@@ -1,5 +1,6 @@
 source "package.blood"
 source "src/inbox.blood"
 source "src/protocol.blood"
+source "src/questions.blood"
 source "src/session.blood"
 test "src/session_tests.blood"

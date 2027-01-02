@@ -1,4 +1,4 @@
-{"event":"ready","protocol":3,"language":"blood"}
+{"event":"ready","protocol":3,"language":"blood","version":"0.1.12","features":["ask","try_ask","ask_later","lists","texts","structs","enums"]}
 {"event":"result","id":"load","text":"14"}
 {"event":"done","id":"load","status":"ok"}
 {"event":"result","id":"count","text":"2"}
@@ -104,3 +104,8 @@
 {"event":"host_request","id":"host-10","data":{"type":"rlm.ask","question":"Is line 3 severe?","text":"ERR ✓"}}
 {"event":"result","id":"named","text":"1=no 2=✓ "}
 {"event":"done","id":"named","status":"ok"}
+{"event":"host_request","id":"host-11","data":{"type":"rlm.ask","question":"Is this severe? Answer yes or no.","text":"ok"}}
+{"event":"host_request","id":"host-12","data":{"type":"rlm.ask","question":"Is this severe? Answer yes or no.","text":"ERR disk"}}
+{"event":"host_request","id":"host-13","data":{"type":"rlm.ask","question":"Is this severe? Answer yes or no.","text":"ERR ✓"}}
+{"event":"result","id":"many","text":"line 1: no\nline 2: yes\nline 3: no\n"}
+{"event":"done","id":"many","status":"ok"}

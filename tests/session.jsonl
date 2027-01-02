@@ -58,4 +58,8 @@
 {"type":"host_reply","id":"host-8","data":{"status":"ok","result":"no"}}
 {"type":"host_reply","id":"host-9","data":{"status":"ok","result":"✓"}}
 {"type":"host_reply","id":"host-10","data":{"status":"error"}}
+{"type":"execute","id":"many","parallel":2,"code":"fn main(ctx: [u8]) -> str {\n    let count: u64 = 0\n    let pos: u64 = 0\n    while pos < ctx.len() {\n        let end = ctx.find_byte(pos, ctx.len(), 10)\n        let _ = ask_later(b\"Is this severe? Answer yes or no.\", ctx[pos..end])\n        count += 1\n        pos = end + 1\n    }\n    let report = \"\"\n    for number in 0..count {\n        let answer = answer_to(number)\n        let shown = answer.to_str() ?? \"?\"\n        report.push(\"line ${number + 1}: $shown\\n\")\n    }\n    report\n}"}
+{"type":"host_reply","id":"host-12","data":{"status":"ok","result":"yes"}}
+{"type":"host_reply","id":"host-13","data":{"status":"ok","result":"no"}}
+{"type":"host_reply","id":"host-11","data":{"status":"ok","result":"no"}}
 {"type":"shutdown"}
