@@ -34,6 +34,11 @@ build:
     @mkdir -p build
     @blood --frozen build rlm_kernel.main -o build/rlm-blood >&2
 
+# Run fixed tasks on build/rlm-blood and on other kernels given by path.
+[group('Development')]
+bench *args: build
+    @python3 -I bench/tasks.py build/rlm-blood "$@"
+
 # ── Checks ────────────────────────────────────────────────────────────────────
 
 # Check and lint the workspace, then test the session library.
@@ -50,12 +55,17 @@ fmt-check:
     @nixfmt --check flake.nix
     @biome format biome.json
 
+# Test the benchmark itself with kernels that fail or hang.
+[group('Checks')]
+test-bench:
+    @python3 -B bench/tasks_tests.py
+
 # Run the synthetic transcript and compare every event.
 [group('Checks')]
 smoke:
     @just start < tests/session.jsonl | diff -u tests/expected.jsonl -
 
-# Include formatting, native tests, the transcript and the flake.
+# Include formatting, native tests, the transcript, short fixed tasks and the flake.
 [group('Checks')]
-verify: check fmt-check test-kernel smoke
+verify: check fmt-check test-kernel smoke test-bench (bench "--size" "1" "--runs" "1" "--delay" "1")
     @nix flake check --no-write-lock-file .

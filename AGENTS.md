@@ -27,7 +27,8 @@ toolchain. Run `just setup` once after cloning to fetch the JIT submodule.
 See `.agents/skills/blood/SKILL.md` for language references.
 
 Run `just test` while iterating and `just check` before submitting a patch.
-For native changes, run `just test-kernel` and `just build` as well.
+For native changes, run `just test-kernel` and `just build` as well. For changes that
+should make the kernel faster, compare it with the last version through `just bench`.
 After you add, move or remove a `.blood` file or update the submodule, adjust the
 lists `*.files` and check them with the `plan` command from README.md.
 

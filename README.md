@@ -29,7 +29,8 @@ They require no credentials and never run native cells.
 
 After setup, you can also run `nix develop -c just check` from the repository
 root. Use `just verify` in the shell for the full suite, including formatting,
-native tests, the kernel build, the sample session and the flake check.
+native tests, the kernel build, the sample session, short runs of the
+[benchmark](#compare-kernels) and the flake check.
 
 The [Makefile](Makefile) forwards targets to the same Just recipes. Run
 `make` to list them or `make setup check` to get started. If you have GNU Make
@@ -69,6 +70,29 @@ nix run github:timfewi/sangulum.build -- verify rlm-blood
 `.blood` file or update the submodule, run the command with `plan` instead of
 `verify`. It fails if a source is missing from the lists or a listed file does
 not exist, and says which.
+
+### Compare kernels
+
+`just bench` runs fixed tasks on a generated log and reports for each one whether the
+answer was right, how many questions the cells asked and how long it took. Give it the
+paths of other kernels to compare them. A wrong answer, an error or a kernel that hangs
+ends it with status 1. `just bench --help` lists the options.
+
+```sh
+just bench path/to/older/rlm-blood
+```
+
+The host of the benchmark reads each answer from the text after a fixed delay, like a model
+that is never wrong. So the numbers show the kernel, not how well a model writes cells.
+These are from a computer with 16 threads, 15 MiB of text and 50 ms per answer.
+
+| Task | Questions | Time |
+| --- | --- | --- |
+| Count errors | 0 | 42 ms |
+| Add up times / in 8 parts | 0 | 178 ms / 42 ms |
+| Ask about 37 lines one by one | 37 | 1,920 ms |
+| Ask about 40 lines, 16 at a time | 40 | 161 ms |
+| Ten cells on the whole text / on a saved part of it | 0 | 387 ms / 51 ms |
 
 **Isolation:** The kernel gives up access to files, networks and other programs
 before it reads the first request. Each cell runs in its own process, which can
@@ -342,7 +366,7 @@ The kernel starts with this handshake. `features` lists what its cells can do, s
 can choose its instructions for the model without knowing the build.
 
 ```jsonl
-{"event":"ready","protocol":3,"language":"blood","version":"0.1.14","features":["ask","try_ask","ask_later","saved_texts","split","lists","texts","structs","enums"]}
+{"event":"ready","protocol":3,"language":"blood","version":"0.1.15","features":["ask","try_ask","ask_later","saved_texts","split","lists","texts","structs","enums"]}
 ```
 
 Kernels before 0.1.12 send neither `version` nor `features`. A host should ignore fields

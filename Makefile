@@ -1,4 +1,4 @@
-recipes := setup build start test test-kernel check fmt-check smoke verify
+recipes := setup build start test test-kernel bench test-bench check fmt-check smoke verify
 
 ifneq ($(and $(IN_NIX_SHELL),$(BLOOD_STD_STORE)),)
 JUST := just
