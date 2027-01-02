@@ -226,6 +226,41 @@ test "a cell collects texts in a list" {
     }
 }
 
+test "a cell counts with a map" {
+    provide { std.Unsafe } {
+        provide { System, jit_blood.Memory, jit_blood.Code } {
+            provide { Native } {
+                let counts = """
+                    fn main(ctx: [u8]) -> str {
+                        let counts: Map<str, u64> = []
+                        let pos: u64 = 0
+                        while pos < ctx.len() {
+                            let end = ctx.find_byte(pos, ctx.len(), 10)
+                            let line: [u8] = ctx[pos..end]
+                            if line.starts_with(b"ERR ") {
+                                let kind = line[4..line.len()].to_str() ?? "not UTF-8"
+                                counts.insert(kind.clone(), (counts.get(kind) ?? 0) + 1)
+                            }
+                            pos = end + 1
+                        }
+                        let report = ""
+                        for (kind, n) in counts.entries() { report.push("$$kind: $$n\\n") }
+                        report
+                    }
+                    """
+                let context = std.bytes.of_str("ERR disk\nok\nERR nét\nERR disk\nERR cpu\nERR fan")
+                assert outcome(counts, [], 9999, 0, context)? == "disk: 2\nnét: 1\ncpu: 1\nfan: 1\n"
+                let without = counts.replace("let report = \"\"", "let gone = counts.remove(\"disk\") ?? 0\n    let report = \"$$gone \"")
+                assert outcome(without, [], 9999, 0, context)? == "2 fan: 1\nnét: 1\ncpu: 1\n"
+                let many = "fn main(n: u64, kinds: u64) -> u64 {\n    let all: Map<str, u64> = []\n    for i in 0..n {\n        let kind = \"kind $${i % kinds}\"\n        all.insert(kind.clone(), (all.get(kind) ?? 0) + 1)\n    }\n    all.len() * 1000 + (all.get(\"kind 7\") ?? 0)\n}"
+                assert outcome(many, [100_000, 5_000], rlm.MAX_FUEL, 0, [])? == "5000020"
+                assert place_in(try outcome(many, [5_000_000, 5_000_000], rlm.MAX_FUEL, 0, []), "MemoryError") is .Some(_)
+                assert refusal(try outcome("fn main() -> Map<str, u64> { [] }", [], 99, 0, [])).contains("an entry function cannot take or return")
+            }
+        }
+    }
+}
+
 /// Returns `n` bytes that the cell has built.
 const GROWING: str = """
     fn main(n: u64) -> str {

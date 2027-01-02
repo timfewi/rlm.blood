@@ -1,4 +1,4 @@
-{"event":"ready","protocol":3,"language":"blood","version":"0.1.17","features":["ask","try_ask","ask_later","saved_texts","split","lists","texts","structs","enums","match_values","text_lists"]}
+{"event":"ready","protocol":3,"language":"blood","version":"0.1.18","features":["ask","try_ask","ask_later","saved_texts","split","lists","texts","structs","enums","match_values","text_lists","maps"]}
 {"event":"result","id":"load","text":"14"}
 {"event":"done","id":"load","status":"ok"}
 {"event":"result","id":"count","text":"2"}
