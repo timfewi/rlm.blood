@@ -21,8 +21,8 @@ fn main(ctx: [u8]) -> u64 {
 
 /// Run a cell to its end. The host answers each question with its size and the size of the text.
 /// It answers a question of `ask_later` only when the cell wants it, with the number in front.
-priv fn outcome(code: str, args: Vec<u64>, fuel: u64, chunk: u64, context: [u8], room: Option<u64> = .None) -> str needs { rlm.Engine } fails { rlm.Error } {
-    let job = rlm.Engine.start(rlm.Cell { code: code.clone(), args: args.clone(), fuel, chunk, text_limit: room ?? rlm.MAX_TEXT, is_saved: room.is_some() }, context)?
+priv fn outcome(code: str, args: Vec<u64>, fuel: u64, chunk: u64, context: [u8], room: Option<u64> = .None, parts: u64 = 1) -> str needs { rlm.Engine } fails { rlm.Error } {
+    let job = rlm.Engine.start(rlm.Cell { code: code.clone(), args: args.clone(), fuel, chunk, text_limit: room ?? rlm.MAX_TEXT, is_saved: room.is_some(), parts }, context)?
     defer rlm.Engine.stop(job)
     let posted: Vec<str> = []
     let whole = std.bytes.Bytes.new()
@@ -66,6 +66,20 @@ test "an endless cell runs out of the default fuel" {
             provide { Native } {
                 let code = "fn main() -> u64 {\n    while true {}\n    0\n}"
                 assert refusal(try outcome(code, [], rlm.MAX_FUEL, 0, [])) == "fuel_exhausted"
+            }
+        }
+    }
+}
+
+test "the parts of a split cell share its fuel" {
+    provide { std.Unsafe } {
+        provide { System, jit_blood.Memory, jit_blood.Code } {
+            provide { Native } {
+                let code = "fn main(n: u64) -> u64 {\n    let sum: u64 = 0\n    for i in 0..n { sum += i }\n    sum\n}"
+                assert outcome(code, [50], 100, 0, [])? == "1225"
+                assert refusal(try outcome(code, [50], 100, 0, [], .None, 4)) == "fuel_exhausted"
+                assert outcome(code, [10], 100, 0, [], .None, 4)? == "45"
+                assert refusal(try outcome(code, [0], 3, 0, [], .None, 4)) == "fuel_exhausted"
             }
         }
     }
