@@ -2,8 +2,8 @@ namespace rlm_kernel
 
 const WORK_LIMIT: u64 = 500_000_000_000
 /// The version in package.blood.
-const VERSION: str = "0.1.16"
-const FEATURES: [str; 10] = ["ask", "try_ask", "ask_later", "saved_texts", "split", "lists", "texts", "structs", "enums", "match_values"]
+const VERSION: str = "0.1.17"
+const FEATURES: [str; 11] = ["ask", "try_ask", "ask_later", "saved_texts", "split", "lists", "texts", "structs", "enums", "match_values", "text_lists"]
 
 priv fn release(move loaded: jit_blood.Loaded) needs { jit_blood.Memory } fails { rlm.Error } {
     jit_blood.release(move loaded) catch {

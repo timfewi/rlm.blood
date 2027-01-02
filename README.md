@@ -309,10 +309,36 @@ fn main(ctx: [u8]) -> u64 {
 If `main` itself fails, the cell ends with the error `CellError`, which names the
 error and its fields, for example `std.Malformed { at: 0 }`.
 
+### Collect values in a list
+
 A `Vec` of `u64`, `u8` or `bool` holds values while a cell runs, such as the start
-of each line. `main` cannot return one. All lists of a cell share 64 MiB, and a cell
-that needs more ends with the error `MemoryError`. Both errors keep the context and
-all saved values.
+of each line. Since 0.1.17 it also holds texts. This cell names each kind of failure once.
+
+```blood
+fn main(ctx: [u8]) -> str {
+    let kinds: Vec<str> = []
+    let pos: u64 = 0
+    while pos < ctx.len() {
+        let end = ctx.find_byte(pos, ctx.len(), 10)
+        let line: [u8] = ctx[pos..end]
+        if line.starts_with(b"ERR ") {
+            let kind = line[4..line.len()].to_str() ?? "not UTF-8"
+            if !kinds.contains(kind) { kinds.push(kind.clone()) }
+        }
+        pos = end + 1
+    }
+    "${kinds.len()} kinds: ${std.text.join(kinds, ", ")}"
+}
+```
+
+A text in a variable needs `clone()` to get into a list, which copies nothing. `v[i]`
+shows a text of the list, and `v[i].clone()`, `v.get(i)` and `v.pop()` give one of its own.
+`contains` looks at one text after the other, so thousands of searches in a list of
+thousands take seconds.
+
+`main` cannot take or return a list. All lists of a cell share 64 MiB, and so do all its
+built texts. A cell that needs more ends with the error `MemoryError`. Like `CellError`,
+this keeps the context and all saved values.
 
 ### Save a text for later cells
 
@@ -379,7 +405,7 @@ The kernel starts with this handshake. `features` lists what its cells can do, s
 can choose its instructions for the model without knowing the build.
 
 ```jsonl
-{"event":"ready","protocol":3,"language":"blood","version":"0.1.16","features":["ask","try_ask","ask_later","saved_texts","split","lists","texts","structs","enums","match_values"]}
+{"event":"ready","protocol":3,"language":"blood","version":"0.1.17","features":["ask","try_ask","ask_later","saved_texts","split","lists","texts","structs","enums","match_values","text_lists"]}
 ```
 
 Kernels before 0.1.12 send neither `version` nor `features`. A host should ignore fields
