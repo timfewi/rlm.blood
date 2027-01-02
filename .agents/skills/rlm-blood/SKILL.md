@@ -172,9 +172,8 @@ replies or the wait is cancelled.
   Set `fuel` on `execute` to limit work across all chunks (at most 20 billion
   units, further capped by image size). Every 256 bytes of a text that a cell
   builds, returns or gets as an answer cost one unit as well, so a result of
-  64 KiB needs 256. With the default, an endless cell can run
-  for half a minute, and one that keeps building texts or lists for about half an
-  hour, so set `timeout_ms`.
+  64 KiB needs 256. With the default, an endless cell can run for a minute,
+  so set `timeout_ms`.
   Seccomp filters keep the kernel and its cells away from files, networks and
   other programs, but do not limit memory. The JIT certificate checker does not run.
 - On `error`, inspect `ename` and `evalue`, and `line` and `column` if they are there.

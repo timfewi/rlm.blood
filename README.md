@@ -88,11 +88,11 @@ These are from a computer with 16 threads, 15 MiB of text and 50 ms per answer.
 
 | Task | Questions | Time |
 | --- | --- | --- |
-| Count errors | 0 | 42 ms |
-| Add up times / in 8 parts | 0 | 178 ms / 42 ms |
-| Ask about 37 lines one by one | 37 | 1,920 ms |
-| Ask about 40 lines, 16 at a time | 40 | 161 ms |
-| Ten cells on the whole text / on a saved part of it | 0 | 387 ms / 51 ms |
+| Count errors | 0 | 15 ms |
+| Add up times / in 8 parts | 0 | 107 ms / 18 ms |
+| Ask about 37 lines one by one | 37 | 1,897 ms |
+| Ask about 40 lines, 16 at a time | 40 | 155 ms |
+| Ten cells on the whole text / on a saved part of it | 0 | 159 ms / 29 ms |
 
 **Isolation:** The kernel gives up access to files, networks and other programs
 before it reads the first request. Each cell runs in its own process, which can
@@ -433,7 +433,7 @@ The kernel starts with this handshake. `features` lists what its cells can do, s
 can choose its instructions for the model without knowing the build.
 
 ```jsonl
-{"event":"ready","protocol":3,"language":"blood","version":"0.1.18","features":["ask","try_ask","ask_later","saved_texts","split","lists","texts","structs","enums","match_values","text_lists","maps"]}
+{"event":"ready","protocol":3,"language":"blood","version":"0.1.19","features":["ask","try_ask","ask_later","saved_texts","split","lists","texts","structs","enums","match_values","text_lists","maps"]}
 ```
 
 Kernels before 0.1.12 send neither `version` nor `features`. A host should ignore fields
@@ -665,8 +665,8 @@ memory, the cell ends with the error `ProcessError`, also while it waits for an
 answer.
 
 Fuel bounds execution work, not time. The default allows a cell to split
-64 MiB into lines and words, which took under a second. An endless cell can
-run for half a minute before `fuel_exhausted`, and one that keeps building texts
-or lists for about half an hour. Set `timeout_ms` to stop by time or a lower
+64 MiB into lines and words, which took under a second. The endless cells that
+we tried ran for 4 seconds to a minute before `fuel_exhausted`, longest if they
+keep building texts or lists. Set `timeout_ms` to stop by time or a lower
 `fuel` to stop sooner by work. This kernel does not run the JIT certificate
 checker.

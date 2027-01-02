@@ -60,6 +60,33 @@ test "the default fuel splits the largest context into words" {
     }
 }
 
+test "the default fuel looks nine times at each byte of the largest context" {
+    provide { std.Unsafe } {
+        provide { System, jit_blood.Memory, jit_blood.Code } {
+            provide { Native } {
+                let code = """
+                    fn main(ctx: [u8], looks: u64) -> u64 {
+                        let found: u64 = 0
+                        let pos: u64 = 0
+                        while pos < ctx.len() {
+                            let end = ctx.find_byte(pos, ctx.len(), 10)
+                            for look in 0..looks {
+                                for i in pos..end + 1 { if ctx[i] > 0 { found += 1 } }
+                            }
+                            pos = end + 1
+                        }
+                        found
+                    }
+                    """
+                let line = "${"x".repeat(63)}\n"
+                let context = line.repeat(rlm.MAX_CONTEXT / 64)
+                assert context.len() == rlm.MAX_CONTEXT
+                assert outcome(code, [9], rlm.MAX_FUEL, 0, std.bytes.of_str(context))? == "603979776"
+            }
+        }
+    }
+}
+
 test "an endless cell runs out of the default fuel" {
     provide { std.Unsafe } {
         provide { System, jit_blood.Memory, jit_blood.Code } {
