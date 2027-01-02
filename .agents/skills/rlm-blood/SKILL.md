@@ -156,10 +156,12 @@ replies or the wait is cancelled.
   an error that the caller handles, for example with `??`. If `main` fails, the
   cell ends with `CellError`. See the [example](../../../README.md#handle-errors-inside-a-cell),
   which reads numbers from lines with `std.num.parse_u64`.
-- A `Vec` of `u64`, `u8` or `bool` holds values while a cell runs, for example the
-  start of each line. `main` cannot take or return one. All lists of a cell share
-  64 MiB, and a cell that needs more ends with `MemoryError`. Like `CellError`, this
-  keeps the context and all saved values.
+- A `Vec` of `u64`, `u8`, `bool` or `str` holds values while a cell runs, for example
+  the start of each line or each kind of failure once. Push a text with
+  `v.push(t.clone())` and put all of them into one with `std.text.join(v, ", ")`. See the
+  [example](../../../README.md#collect-values-in-a-list). `main` cannot take or return a
+  list. All lists of a cell share 64 MiB, and a cell that needs more ends with
+  `MemoryError`. Like `CellError`, this keeps the context and all saved values.
 - To stop a cell, send `{"type":"interrupt","id":"ID"}` with the ID of its
   `execute`, or set `timeout_ms` (1 to 3,600,000) on the `execute` beforehand.
   Either way the context and saved values stay. Time spent waiting for an

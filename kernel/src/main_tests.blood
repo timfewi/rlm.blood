@@ -183,6 +183,49 @@ test "lists stay within their memory" {
     }
 }
 
+test "a cell collects texts in a list" {
+    provide { std.Unsafe } {
+        provide { System, jit_blood.Memory, jit_blood.Code } {
+            provide { Native } {
+                let kinds = """
+                    fn main(ctx: [u8]) -> str {
+                        let kinds: Vec<str> = []
+                        let pos: u64 = 0
+                        while pos < ctx.len() {
+                            let end = ctx.find_byte(pos, ctx.len(), 10)
+                            let line: [u8] = ctx[pos..end]
+                            if line.starts_with(b"ERR ") {
+                                let kind = line[4..line.len()].to_str() ?? "not UTF-8"
+                                if !kinds.contains(kind) { kinds.push(kind.clone()) }
+                            }
+                            pos = end + 1
+                        }
+                        "$${kinds.len()} kinds: $${std.text.join(kinds, ", ")}"
+                    }
+                    """
+                assert outcome(kinds, [], 9999, 0, std.bytes.of_str("ERR disk\nok\nERR nét\nERR disk\nERR cpu"))? == "3 kinds: disk, nét, cpu"
+                let answers = """
+                    fn main(ctx: [u8]) -> str {
+                        let open: Vec<u64> = [ask_later(b"a", ctx), ask_later(b"bc", ctx)]
+                        let answers: Vec<str> = []
+                        for number in open {
+                            let answer: [u8] = answer_to(number)
+                            answers.push(answer.to_str() ?? "?")
+                        }
+                        let last = answers.pop() ?? "none"
+                        "$$last $${answers[0]}"
+                    }
+                    """
+                assert outcome(answers, [], 999, 0, std.bytes.of_str("text"))? == "1: 2 4; 0: 1 4;"
+                let many = "fn main(n: u64) -> u64 {\n    let all: Vec<str> = []\n    for i in 0..n { all.push(\"line $$i\") }\n    all.len()\n}"
+                assert outcome(many, [100_000], rlm.MAX_FUEL, 0, [])? == "100000"
+                assert place_in(try outcome(many, [5_000_000], rlm.MAX_FUEL, 0, []), "MemoryError") is .Some((3, _))
+                assert refusal(try outcome("fn main() -> Vec<str> { [\"a\"] }", [], 99, 0, [])).contains("an entry function cannot take or return")
+            }
+        }
+    }
+}
+
 /// Returns `n` bytes that the cell has built.
 const GROWING: str = """
     fn main(n: u64) -> str {
