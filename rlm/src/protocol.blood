@@ -15,6 +15,9 @@ priv struct Running {
     chunk: u64
     save: Option<str>
     questions: Questions
+    text_limit: u64
+    /// The pieces of a long result that have arrived.
+    parts: std.bytes.Bytes
     /// The answer that the cell waits for. Without one it computes.
     awaited: Option<Awaited> = .None
 }
@@ -77,7 +80,7 @@ priv fn fields(request: std.json.Cursor, allowed: Vec<str>) fails { Error, std.j
 }
 
 priv fn Kernel.start(mut k: Kernel, id: str, request: std.json.Cursor) needs { Engine, std.sys.Clock } fails { Error, std.json.Bad } {
-    fields(request, ["type", "id", "code", "args", "save", "fuel", "chunk", "timeout_ms", "parallel"])?
+    fields(request, ["type", "id", "code", "args", "save", "fuel", "chunk", "timeout_ms", "parallel", "from"])?
     let args: Vec<u64> = []
     if request.get_field("args")? is .Some(items) {
         let cursor = items
@@ -96,7 +99,12 @@ priv fn Kernel.start(mut k: Kernel, id: str, request: std.json.Cursor) needs { E
     let save: Option<str> = if request.opt_field("save")? is .Some(name) {
         .Some(bounded(name, MAX_NAME, NAME_RANGE)?)
     } else { .None }
-    admit(k.session, cell, save)?
+    if save is .Some(name) {
+        cell.is_saved = true
+        cell.text_limit = k.session.room_for(name)
+    }
+    let text = k.session.text(source(request)?)?
+    admit(k.session, cell, text, save)?
     let left = if request.get_field("timeout_ms")? is .Some(limit) {
         let milliseconds = limit.as_u64()?
         if milliseconds == 0 || milliseconds > MAX_TIMEOUT_MS { fail invalid("expected timeout_ms from 1 to 3600000") }
@@ -105,8 +113,14 @@ priv fn Kernel.start(mut k: Kernel, id: str, request: std.json.Cursor) needs { E
     let parallel = request.u64_or("parallel", 1)?
     if parallel == 0 || parallel > MAX_PARALLEL { fail invalid("expected parallel from 1 to 64") }
     let since = std.sys.Clock.now()
-    let job = Engine.start(cell, k.session.context.view_of())?
-    k.cell = .Some(Running { id: id.clone(), job, left, since, chunk: cell.chunk, save, questions: new_questions(parallel) })
+    let job = Engine.start(cell, text)?
+    k.cell = .Some(Running { id: id.clone(), job, left, since, chunk: cell.chunk, save, questions: new_questions(parallel), text_limit: cell.text_limit, parts: std.bytes.Bytes.new() })
+}
+
+/// The saved text that a request reads instead of the context.
+priv fn source(request: std.json.Cursor) -> Option<str> fails { Error, std.json.Bad } {
+    let .Some(name) = request.opt_field("from")? else { return .None }
+    .Some(bounded(name, MAX_NAME, "unknown text")?)
 }
 
 /// Take the time since the last call off the limit.
@@ -183,8 +197,19 @@ priv fn Kernel.advance(mut k: Kernel, move cell: Running) -> str needs { Engine,
             cell.awaited = .Some(Awaited { number, takes_refusal })
             k.proceed(move cell)
         }
-        .Returned(output) => {
-            let text = finish(mut k.session, output, cell.chunk, cell.save) catch {
+        .Part(piece) => {
+            if piece.len() > cell.text_limit - cell.parts.len() { return ended(cell, "RequestError", "text result exceeds its limit") }
+            cell.parts.push_bytes(piece)
+            k.cell = .Some(move cell)
+            ""
+        }
+        .Returned(last) => {
+            let output = if last is .Text(piece) && !cell.parts.is_empty() {
+                let whole = std.mem.replace(mut cell.parts, std.bytes.Bytes.new())
+                whole.push_bytes(piece)
+                Output.Text(std.bytes.Bytes.into_vec(move whole))
+            } else { move last }
+            let text = finish(mut k.session, move output, cell.chunk, cell.save) catch {
                 Error { kind, message } => return ended(cell, kind, message)
             }
             Engine.stop(cell.job)
@@ -196,7 +221,7 @@ priv fn Kernel.advance(mut k: Kernel, move cell: Running) -> str needs { Engine,
 priv fn Kernel.range(k: Kernel, request: std.json.Cursor) -> str fails { Error, std.json.Bad } {
     let start = k.session.resolve(request.field("start")?)?
     let end = k.session.resolve(request.field("end")?)?
-    k.session.excerpt(start, end)?
+    k.session.excerpt(start, end, source(request)?)?
 }
 
 /// Hand over the answer that the cell waits for if it is there, and send the host the questions
@@ -246,17 +271,23 @@ priv fn Kernel.handle(mut k: Kernel, id: str, op: str, request: std.json.Cursor)
         return ""
     }
     if op == "context" {
-        fields(request, ["type", "id", "text", "append"])?
-        let length = k.session.put(request.field("text")?.as_str()?, request.bool_or("append", false)?)?
+        fields(request, ["type", "id", "text", "append", "name"])?
+        let text = request.field("text")?.as_str()?
+        let append = request.bool_or("append", false)?
+        let length = if request.opt_field("name")? is .Some(name) {
+            k.session.put_named(bounded(name, MAX_NAME, NAME_RANGE)?, text, append)?
+        } else { k.session.put(text, append)? }
         return result(id, "$length")
     }
     if op == "slice" {
-        fields(request, ["type", "id", "start", "end"])?
+        fields(request, ["type", "id", "start", "end", "from"])?
         return result(id, k.range(request)?)
     }
     if op == "list_names" {
         fields(request, ["type", "id"])?
-        return done_with(id, "names", std.json.encode(k.session.names()))
+        let names = std.json.encode(k.session.names())
+        let sizes = k.session.sizes()
+        return done_with(id, "names", if sizes == "{}" { names } else { "$names,\"texts\":$sizes" })
     }
     if op == "snapshot" {
         fields(request, ["type", "id"])?
@@ -268,7 +299,7 @@ priv fn Kernel.handle(mut k: Kernel, id: str, op: str, request: std.json.Cursor)
         return done_with(id, "names", std.json.encode(k.session.names()))
     }
     if op == "spawn" {
-        fields(request, ["type", "id", "name", "question", "start", "end"])?
+        fields(request, ["type", "id", "name", "question", "start", "end", "from"])?
         let name = bounded(request.field("name")?, MAX_NAME, SPAWN_RANGE)?
         let question = bounded(request.field("question")?, MAX_QUESTION, SPAWN_RANGE)?
         if name.is_empty() || question.is_empty() { fail invalid(SPAWN_RANGE) }

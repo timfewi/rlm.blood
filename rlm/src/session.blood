@@ -7,7 +7,10 @@ pub const MAX_TEXT: u64 = 65_536
 pub const MAX_QUESTION: u64 = 2048
 pub const MAX_SOURCE: u64 = 65_536
 pub const MAX_NAME: u64 = 64
+/// Saved numbers and texts together.
 pub const MAX_VALUES: u64 = 256
+/// Bytes of all saved texts together.
+pub const MAX_SAVED: u64 = 67_108_864
 pub const MAX_ID: u64 = 128
 pub const MAX_FUEL: u64 = 20_000_000_000
 pub const MAX_CHUNKS: u64 = 4096
@@ -43,9 +46,13 @@ pub struct Cell {
     pub args: Vec<u64>
     pub fuel: u64
     pub chunk: u64
+    /// The longest text that `main` may return.
+    pub text_limit: u64 = MAX_TEXT
+    /// Whether the result stays in the session, so that `text_limit` is the room for it there.
+    pub is_saved: bool = false
 }
 
-/// What `main` returned. Only numbers can be saved or carried across chunks.
+/// What `main` returned. Only numbers can be carried across chunks.
 pub enum Output { Number(u64), Text(Vec<u8>) }
 
 /// A started cell. Only the engine knows what the numbers mean.
@@ -54,11 +61,15 @@ pub struct Job { pub process: i32, pub channel: i32 }
 
 /// What a started cell reports: it has ended, or it has something for the host.
 ///
+/// An engine can hand over a long text with a `Part` for each piece in front of the last one,
+/// which arrives with `Returned`. The cell has ended its work before the first part.
+///
 /// After `Asked` and `Awaits` the cell waits for an answer. With `takes_refusal` it goes on after
 /// a refusal, which ends it otherwise. After `Posted` it computes on. The questions of `Posted`
 /// count from 0, and `Awaits` names one of them by its number.
 pub enum Step {
     Returned(Output)
+    Part(Vec<u8>)
     Asked { question: str, text: str, takes_refusal: bool }
     Posted { question: str, text: str }
     Awaits { number: u64, takes_refusal: bool }
@@ -94,13 +105,15 @@ pub service Engine {
 pub const PIECE: u64 = 2048
 pub const TOO_MANY_OPEN: str = "take answers with answer_to before asking more than 1024 questions"
 
+/// A name belongs to a number or a text, never to both.
 pub struct Session {
     priv context: std.bytes.Bytes
     priv values: Map<str, u64>
+    priv texts: Map<str, std.bytes.Bytes>
 }
 
 pub fn Session.new() -> Session {
-    Session { context: std.bytes.Bytes.new(), values: Map.new() }
+    Session { context: std.bytes.Bytes.new(), values: Map.new(), texts: Map.new() }
 }
 
 pub fn Session.put(mut s: Session, text: str, append: bool) -> u64 fails { Error } {
@@ -111,16 +124,63 @@ pub fn Session.put(mut s: Session, text: str, append: bool) -> u64 fails { Error
     s.context.len()
 }
 
-pub fn Session.excerpt(s: Session, start: u64, end: u64) -> str fails { Error } {
-    if start > end || end > s.context.len() || end - start > MAX_EXCERPT {
+/// Load a text under a name next to the context, or extend it.
+pub fn Session.put_named(mut s: Session, name: str, text: str, append: bool) -> u64 fails { Error } {
+    s.check_name(name)?
+    let size: u64 = if append && s.texts.get_view(name) is .Some(old) { old.len() } else { 0 }
+    if size + text.len() > s.room_for(name) { fail invalid(SAVED_RANGE) }
+    let bytes = if size > 0 { s.texts.shift_remove(name) ?? std.bytes.Bytes.new() } else { std.bytes.Bytes.new() }
+    bytes.push_str(text)
+    s.keep_text(name, move bytes)?
+}
+
+pub const SAVED_RANGE: str = "saved texts exceed 64 MiB"
+
+/// Whether a result can get this name.
+priv fn Session.check_name(s: Session, name: str) fails { Error } {
+    if name.is_empty() || name.len() > MAX_NAME { fail invalid(NAME_RANGE) }
+    if s.values.len() + s.texts.len() >= MAX_VALUES && !s.values.contains(name) && !s.texts.contains(name) { fail invalid("variable limit reached") }
+}
+
+/// The size that a text with this name can have next to all others.
+pub fn Session.room_for(s: Session, name: str) -> u64 {
+    let room = MAX_SAVED
+    s.texts.for_each { other, text => if other != name { room -= text.len() } }
+    room
+}
+
+/// Save a text in place of what had its name, or change nothing. Returns its size.
+priv fn Session.keep_text(mut s: Session, name: str, move text: std.bytes.Bytes) -> u64 fails { Error } {
+    let size = text.len()
+    if size > s.room_for(name) { fail invalid(SAVED_RANGE) }
+    let _ = s.values.remove(name)
+    s.texts.insert(name.clone(), move text)
+    size
+}
+
+/// The saved text with this name, or the context without one.
+pub fn Session.text(s: Session, name: Option<str>) -> [u8] fails { Error } {
+    let .Some(wanted) = name else { return s.context.view_of() }
+    let .Some(text) = s.texts.get_view(wanted) else { fail invalid("unknown text") }
+    text.view_of()
+}
+
+pub fn Session.excerpt(s: Session, start: u64, end: u64, from: Option<str> = .None) -> str fails { Error } {
+    let text = s.text(from)?
+    if start > end || end > text.len() || end - start > MAX_EXCERPT {
         fail invalid("expected an in-bounds range of at most 4096 bytes")
     }
-    std.text.from_utf8_slice(s.context.view_of()[start..end]) ?? fail invalid("range splits a UTF-8 character")
+    if from.is_some() && !is_boundary(text, start) { fail invalid("range splits a UTF-8 character") }
+    std.text.from_utf8_slice(text[start..end]) ?? fail invalid("range splits a UTF-8 character")
 }
+
+/// Whether no character goes on at this offset. A byte that continues one begins with the bits 10.
+priv fn is_boundary(text: [u8], offset: u64) -> bool { offset == text.len() || text[offset] / 64 != 2 }
 
 pub fn Session.resolve(s: Session, value: std.json.Cursor) -> u64 fails { Error, std.json.Bad } {
     if value.kind()? == .Str {
         let name = bounded(value, MAX_NAME, "unknown variable")?
+        if s.texts.contains(name) { fail invalid("a saved text is no number, read it with from") }
         return s.values.get(name) ?? fail invalid("unknown variable")
     }
     value.as_u64()?
@@ -130,6 +190,13 @@ pub fn Session.names(s: Session) -> Vec<str> {
     let names: Vec<str> = []
     for name in s.values.keys_view() { names.push(name.clone()) }
     names
+}
+
+/// The names and sizes of the saved texts as a JSON object.
+pub fn Session.sizes(s: Session) -> str {
+    let members: Vec<str> = []
+    s.texts.for_each { name, text => members.push("${std.json.encode(name)}:${text.len()}") }
+    "{${std.text.join(members, ",")}}"
 }
 
 const NAME_RANGE: str = "expected a name of 1 to 64 bytes"
@@ -142,17 +209,19 @@ pub fn Session.snapshot(s: Session) -> str {
     "{${std.text.join(members, ",")}}"
 }
 
-/// Replace all saved values with those of a snapshot. If one is invalid, nothing changes.
+/// Replace all saved numbers with those of a snapshot. If one is invalid, nothing changes. Saved
+/// texts stay, so none of them can have a name of the snapshot.
 pub fn Session.restore(mut s: Session, snapshot: std.json.Cursor) fails { Error, std.json.Bad } {
     let values: Map<str, u64> = Map.new()
     let cursor = snapshot
     loop {
         let .Some(member) = cursor.next_field()? else { break }
-        if values.len() == MAX_VALUES { fail invalid("variable limit reached") }
+        if values.len() + s.texts.len() == MAX_VALUES { fail invalid("variable limit reached") }
         if member.key_raw.len() > 6 * MAX_NAME { fail invalid(NAME_RANGE) }
         let name = member.key_str()?
         if name.is_empty() || name.len() > MAX_NAME { fail invalid(NAME_RANGE) }
         if values.contains(name) { fail invalid("duplicate name") }
+        if s.texts.contains(name) { fail invalid("a saved text has this name") }
         if member.value.kind()? != .Str { fail invalid(VALUE_FORM) }
         let text = bounded(member.value, 20, VALUE_FORM)?
         let value = std.num.parse_u64(text) catch { std.Malformed { .. } | std.Overflow { .. } => fail invalid(VALUE_FORM) }
@@ -162,31 +231,34 @@ pub fn Session.restore(mut s: Session, snapshot: std.json.Cursor) fails { Error,
 }
 
 /// Check the limits of a cell before the engine starts it.
-priv fn admit(s: Session, cell: Cell, save: Option<str>) fails { Error } {
+priv fn admit(s: Session, cell: Cell, text: [u8], save: Option<str>) fails { Error } {
     if cell.code.len() > MAX_SOURCE { fail invalid("source exceeds 64 KiB") }
     if cell.fuel > MAX_FUEL { fail invalid("fuel exceeds the cell limit") }
     if cell.chunk > 0 {
         if cell.args.is_empty() { fail invalid("a fold requires an initial accumulator") }
-        if cell.chunk > MAX_CONTEXT || s.context.len() > MAX_CHUNKS * cell.chunk {
+        if cell.chunk > MAX_CONTEXT || text.len() > MAX_CHUNKS * cell.chunk {
             fail invalid("invalid chunk size or more than 4096 chunks")
         }
     }
-    if save is .Some(name) {
-        if name.is_empty() || name.len() > MAX_NAME { fail invalid(NAME_RANGE) }
-        if s.values.len() >= MAX_VALUES && !s.values.contains(name) { fail invalid("variable limit reached") }
-    }
+    if save is .Some(name) { s.check_name(name)? }
 }
 
 /// Turn what `main` returned into the text of the result and save it if asked to.
-priv fn finish(mut s: Session, output: Output, chunk: u64, save: Option<str>) -> str fails { Error } {
+priv fn finish(mut s: Session, move output: Output, chunk: u64, save: Option<str>) -> str fails { Error } {
     match output {
         .Number(value) => {
-            if save is .Some(name) { s.values.insert(name.clone(), value) }
+            if save is .Some(name) {
+                let _ = s.texts.remove(name)
+                s.values.insert(name.clone(), value)
+            }
             "$value"
         }
         .Text(bytes) => {
-            if save is .Some(_) { fail invalid("only a u64 result can be saved") }
             if chunk > 0 { fail invalid("a fold must return u64") }
+            if save is .Some(name) {
+                if !std.bytes.is_valid_utf8(bytes) { fail invalid("text result is not valid UTF-8") }
+                return "${s.keep_text(name, std.bytes.Bytes.from_vec(move bytes))?}"
+            }
             if bytes.len() > MAX_TEXT { fail invalid("text result exceeds 64 KiB") }
             std.text.from_utf8_slice(bytes) ?? fail invalid("text result is not valid UTF-8")
         }

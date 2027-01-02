@@ -21,17 +21,22 @@ fn main(ctx: [u8]) -> u64 {
 
 /// Run a cell to its end. The host answers each question with its size and the size of the text.
 /// It answers a question of `ask_later` only when the cell wants it, with the number in front.
-priv fn outcome(code: str, args: Vec<u64>, fuel: u64, chunk: u64, context: [u8]) -> str needs { rlm.Engine } fails { rlm.Error } {
-    let job = rlm.Engine.start(rlm.Cell { code: code.clone(), args: args.clone(), fuel, chunk }, context)?
+priv fn outcome(code: str, args: Vec<u64>, fuel: u64, chunk: u64, context: [u8], room: Option<u64> = .None) -> str needs { rlm.Engine } fails { rlm.Error } {
+    let job = rlm.Engine.start(rlm.Cell { code: code.clone(), args: args.clone(), fuel, chunk, text_limit: room ?? rlm.MAX_TEXT, is_saved: room.is_some() }, context)?
     defer rlm.Engine.stop(job)
     let posted: Vec<str> = []
+    let whole = std.bytes.Bytes.new()
     loop {
         match rlm.Engine.next(job)? {
             .Asked { question, text, .. } => rlm.Engine.answer(job, std.bytes.of_str("${question.len()} ${text.len()};"))?
             .Posted { question, text } => posted.push("${posted.len()}: ${question.len()} ${text.len()};")
             .Awaits { number, .. } => rlm.Engine.answer(job, std.bytes.of_str(posted[number]))?
+            .Part(bytes) => whole.push_bytes(bytes)
             .Returned(.Number(value)) => return "$value"
-            .Returned(.Text(bytes)) => return std.text.from_utf8_slice(bytes) ?? fail rlm.invalid("not UTF-8")
+            .Returned(.Text(bytes)) => {
+                whole.push_bytes(bytes)
+                return whole.to_str() ?? fail rlm.invalid("not UTF-8")
+            }
         }
     }
 }
@@ -203,6 +208,11 @@ test "a cell builds its result and its questions" {
                 assert outcome(GROWING, [rlm.MAX_TEXT], rlm.MAX_FUEL, 0, [])?.len() == rlm.MAX_TEXT
                 assert refusal(try outcome(GROWING, [rlm.MAX_TEXT + 1], rlm.MAX_FUEL, 0, [])) == "text result exceeds 64 KiB"
                 assert refusal(try outcome(GROWING, [1], 999, 9, [])) == "a fold must return u64"
+                for size in [rlm.MAX_TEXT + 2, 3 * rlm.MAX_TEXT, 200_000] {
+                    assert outcome(GROWING, [size], rlm.MAX_FUEL, 0, [], .Some(size))?.len() == size
+                    assert refusal(try outcome(GROWING, [size], rlm.MAX_FUEL, 0, [], .Some(size - 1))) == "saved texts exceed 64 MiB"
+                }
+                assert refusal(try outcome(GROWING, [rlm.MAX_TEXT + 1], rlm.MAX_FUEL, 0, [], .Some(rlm.MAX_TEXT))) == "saved texts exceed 64 MiB"
             }
         }
     }
@@ -452,7 +462,7 @@ priv fn half_refused(code: str) -> str needs { rlm.Engine } fails { rlm.Error } 
     let asked: u64 = 0
     loop {
         match rlm.Engine.next(job)? {
-            .Posted { .. } => {}
+            .Posted { .. } | .Part(_) => {}
             .Asked { takes_refusal, .. } | .Awaits { takes_refusal, .. } => {
                 asked += 1
                 if asked % 2 == 1 {

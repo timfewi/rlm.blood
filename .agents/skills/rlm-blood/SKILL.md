@@ -58,14 +58,19 @@ is missing, use the end of the document. For `slice` and `spawn`, check that
   offsets after replacement because saved numbers survive.
 - Each `execute` needs a complete `main` returning `u64`, `[u8]` or `str`. A text
   arrives as `result.text`. It must be UTF-8 of at most 64 KiB and
-  cannot be saved or used with `chunk`. The optional `[u8]`
+  cannot be used with `chunk`. The optional `[u8]`
   context consumes no argument. In `args`, numbers are literal and strings
   resolve saved values. Only a successful cell updates `save`. Send
   `{"type":"list_names","id":"names"}` to read `done.names`.
+- With `save`, a text result stays in the kernel, can have up to 64 MiB, and
+  `result.text` is its size. Put its name in `from` on a later `execute`, `slice` or
+  `spawn` to read it instead of the context. Filter a large document once this way.
+  Use `context` with a `name` to save a text of your own. See the
+  [example](../../../README.md#save-a-text-for-later-cells).
 - `{"type":"snapshot","id":"store"}` returns all saved numbers as `done.values`.
   In a new kernel, load the same document and send them back with
   `{"type":"restore","id":"resume","values":{"start":"4"}}`. This replaces all
-  saved numbers. The kernel stores nothing itself and cannot tell whether the
+  saved numbers. Saved texts are not in it. The kernel stores nothing itself and cannot tell whether the
   document has changed. Compare it yourself, because old offsets would return
   the wrong excerpt.
 

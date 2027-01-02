@@ -1,4 +1,4 @@
-{"event":"ready","protocol":3,"language":"blood","version":"0.1.12","features":["ask","try_ask","ask_later","lists","texts","structs","enums"]}
+{"event":"ready","protocol":3,"language":"blood","version":"0.1.13","features":["ask","try_ask","ask_later","saved_texts","lists","texts","structs","enums"]}
 {"event":"result","id":"load","text":"14"}
 {"event":"done","id":"load","status":"ok"}
 {"event":"result","id":"count","text":"2"}
@@ -42,8 +42,8 @@
 {"event":"done","id":"first","status":"ok"}
 {"event":"error","id":"split","ename":"RequestError","evalue":"text result is not valid UTF-8","traceback":[]}
 {"event":"done","id":"split","status":"error"}
-{"event":"error","id":"saved","ename":"RequestError","evalue":"only a u64 result can be saved","traceback":[]}
-{"event":"done","id":"saved","status":"error"}
+{"event":"result","id":"saved","text":"7"}
+{"event":"done","id":"saved","status":"ok"}
 {"event":"error","id":"folded","ename":"RequestError","evalue":"a fold must return u64","traceback":[]}
 {"event":"done","id":"folded","status":"error"}
 {"event":"error","id":"bool","ename":"RequestError","evalue":"main must return u64, [u8] or str","traceback":[]}
@@ -63,7 +63,7 @@
 {"event":"done","id":"stopped","status":"error"}
 {"event":"result","id":"after","text":"ok"}
 {"event":"done","id":"after","status":"ok"}
-{"event":"done","id":"kept","status":"ok","names":["errors","start","stop"]}
+{"event":"done","id":"kept","status":"ok","names":["errors","start","stop"],"texts":{"first":7}}
 {"event":"done","id":"store","status":"ok","values":{"errors":"2","start":"4","stop":"12"}}
 {"event":"done","id":"resume","status":"ok","names":["stop"]}
 {"event":"result","id":"resumed","text":"ok"}
@@ -109,3 +109,12 @@
 {"event":"host_request","id":"host-13","data":{"type":"rlm.ask","question":"Is this severe? Answer yes or no.","text":"ERR ✓"}}
 {"event":"result","id":"many","text":"line 1: no\nline 2: yes\nline 3: no\n"}
 {"event":"done","id":"many","status":"ok"}
+{"event":"result","id":"errors-only","text":"17"}
+{"event":"done","id":"errors-only","status":"ok"}
+{"event":"result","id":"from-saved","text":"2"}
+{"event":"done","id":"from-saved","status":"ok"}
+{"event":"result","id":"saved-part","text":"ERR disk"}
+{"event":"done","id":"saved-part","status":"ok"}
+{"event":"result","id":"notes","text":"7"}
+{"event":"done","id":"notes","status":"ok"}
+{"event":"done","id":"all-names","status":"ok","names":["stop"],"texts":{"first":7,"failures":17,"notes":7}}
