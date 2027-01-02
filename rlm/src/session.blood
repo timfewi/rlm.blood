@@ -12,6 +12,10 @@ pub const MAX_ID: u64 = 128
 pub const MAX_FUEL: u64 = 20_000_000_000
 pub const MAX_CHUNKS: u64 = 4096
 pub const MAX_TIMEOUT_MS: u64 = 3_600_000
+/// Questions of a cell at the host at one time.
+pub const MAX_PARALLEL: u64 = 64
+/// Questions of a cell whose answers it has not taken yet.
+pub const MAX_OPEN: u64 = 1024
 
 @derive(Show)
 pub struct Error {
@@ -48,21 +52,29 @@ pub enum Output { Number(u64), Text(Vec<u8>) }
 @derive(Copy)
 pub struct Job { pub process: i32, pub channel: i32 }
 
-/// Why a started cell waits: it has ended, or it needs an answer from the host.
+/// What a started cell reports: it has ended, or it has something for the host.
 ///
-/// A cell that asks with `takes_refusal` goes on after a refusal. Otherwise a refusal ends it.
-pub enum Step { Returned(Output), Asked { question: str, text: str, takes_refusal: bool } }
+/// After `Asked` and `Awaits` the cell waits for an answer. With `takes_refusal` it goes on after
+/// a refusal, which ends it otherwise. After `Posted` it computes on. The questions of `Posted`
+/// count from 0, and `Awaits` names one of them by its number.
+pub enum Step {
+    Returned(Output)
+    Asked { question: str, text: str, takes_refusal: bool }
+    Posted { question: str, text: str }
+    Awaits { number: u64, takes_refusal: bool }
+}
 
 /// Why a wait ended.
 @derive(Copy)
-pub enum Wake { Report, Input, Nothing }
+pub enum Wake { Report, Input, Both, Nothing }
 
 /// Runs one cell at a time. The session calls `stop` once for every started cell, also for
 /// one that has returned or failed.
 pub service Engine {
     fn start(cell: Cell, context: [u8]) -> Job fails { Error }
     /// Wait until the cell has something to report, standard input is readable or the time in
-    /// nanoseconds has passed. It may end early with `Nothing`. A report comes first.
+    /// nanoseconds has passed. It may end early with `Nothing`. With `Both` neither a cell that
+    /// reports all the time nor input without an end can hide the other.
     fn wait(job: Job, limit: Option<u64>, watches_input: bool) -> Wake fails { Error }
     /// Take the report that `wait` announced.
     fn next(job: Job) -> Step fails { Error }
@@ -70,7 +82,17 @@ pub service Engine {
     /// Tell the cell that the host refused a question with `takes_refusal`.
     fn refuse(job: Job) fails { Error }
     fn stop(job: Job)
+    /// Wait until standard output takes `PIECE` bytes at once, which is `Nothing`. With
+    /// `watches_input` the wait ends with `Input` if only standard input has something. Without
+    /// this function the session reads nothing while the host does not take its output. A
+    /// failure ends the session, because a write could block for ever.
+    fn wait_output(_watches_input: bool) -> Wake fails { std.sys.IoError } { .Nothing }
 }
+
+/// What a pipe or a Unix socket takes without blocking once `poll` reports room. A pipe then has a
+/// free page. A socket takes one buffer, which holds 2240 bytes if its size is the least of Linux.
+pub const PIECE: u64 = 2048
+pub const TOO_MANY_OPEN: str = "take answers with answer_to before asking more than 1024 questions"
 
 pub struct Session {
     priv context: std.bytes.Bytes

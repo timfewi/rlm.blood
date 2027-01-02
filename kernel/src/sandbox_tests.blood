@@ -4,6 +4,9 @@ namespace rlm_kernel
 priv extern service Raw {
     fn call(number: i64, a: u64, b: u64, c: u64, d: u64, e: u64, f: u64) -> i64 fails { std.os.Errno } = "syscall"
     fn set_option(number: i64, socket: i64, level: i64, option: i64, mut value: i32, size: u64) -> i64 fails { std.os.Errno } = "syscall"
+    fn pipe(number: i64, @ptr mut ends: [i32]) -> i64 fails { std.os.Errno } = "syscall"
+    fn read(number: i64, end: i64, mut bytes: [u8]) -> i64 fails { std.os.Errno } = "syscall"
+    fn write(number: i64, end: i64, bytes: [u8]) -> i64 fails { std.os.Errno } = "syscall"
 }
 
 const OPEN_AT: i64 = 257
@@ -163,6 +166,9 @@ test "a cell does not run without its filter" {
 }
 
 const DUPLICATE: i64 = 33
+const PIPE: i64 = 22
+const CONTROL: i64 = 72
+const SET_PIPE_SIZE: u64 = 1031
 const NO_HANG: i32 = 1
 const STREAM: i32 = 1
 const SET_SOCKET_OPTION: i64 = 54
@@ -181,16 +187,36 @@ priv fn fork_served() -> Served needs { System, Raw, std.Unsafe } fails { std.os
     let _ = System.socketpair(UNIX, STREAM, 0, mut output.items.slice_mut(0, 2))?
     let smallest: i32 = 1
     let _ = Raw.set_option(SET_SOCKET_OPTION, output[1].to_i64(), SOCKET_LEVEL, SEND_BUFFER, mut smallest, 4)?
+    fork_on(input[1], output[1], Served { process: 0, input: input[0], output: output[0] })?
+}
+
+/// The same with pipes that hold 4096 bytes, which is the least on Linux.
+priv fn fork_piped() -> Served needs { System, Raw, std.Unsafe } fails { std.os.Errno } {
+    let input: Vec<i32> = [0, 0]
+    let output: Vec<i32> = [0, 0]
+    let _ = Raw.pipe(PIPE, mut input.items.slice_mut(0, 2))?
+    let _ = Raw.pipe(PIPE, mut output.items.slice_mut(0, 2))?
+    for end in [input[1], output[1]] { assert Raw.call(CONTROL, end.to_u64(), SET_PIPE_SIZE, 4096, 0, 0, 0)? == 4096 }
+    fork_on(input[0], output[1], Served { process: 0, input: input[1], output: output[0] })?
+}
+
+/// Fork the kernel with these two ends as its streams. The host keeps the others.
+priv fn fork_on(input: i32, output: i32, host: Served) -> Served needs { System, Raw, std.Unsafe } fails { std.os.Errno } {
     let process = System.fork()?
     if process == 0 {
-        for (end, stream) in [(input[1], 0u64), (output[1], 1), (output[1], 2)] {
+        for (end, stream) in [(input, 0u64), (output, 1), (output, 2)] {
             let _ = Raw.call(DUPLICATE, end.to_u64(), stream, 0, 0, 0, 0)?
         }
-        for end in [input[0], input[1], output[0], output[1]] { let _ = System.close(end)? }
-    } else {
-        for end in [input[1], output[1]] { let _ = System.close(end)? }
+        for end in [host.input, host.output] { let _ = System.close(end)? }
     }
-    Served { process, input: input[0], output: output[0] }
+    for end in [input, output] { let _ = System.close(end)? }
+    Served { process, input: host.input, output: host.output }
+}
+
+priv fn send_all(socket: i32, text: str) needs { System } fails { std.os.Errno } {
+    let rest = std.bytes.of_str(text)
+    let sent: u64 = 0
+    while sent < rest.len() { sent += System.send(socket, rest.view_of()[sent..rest.len()], NO_SIGNAL)?.to_u64() }
 }
 
 /// Send all requests, end the input and return the wait status and the whole output. A second
@@ -201,14 +227,7 @@ fails { std.os.Errno, std.Malformed } {
     let sender = System.fork()?
     if sender == 0 {
         for request in requests {
-            let rest = std.bytes.of_str(request)
-            let sent: u64 = 0
-            while sent < rest.len() {
-                let count = System.send(served.input, rest.view_of()[sent..rest.len()], NO_SIGNAL) catch {
-                    std.os.Errno { .. } => { System.leave(1); 0 }
-                }
-                sent += count.to_u64()
-            }
+            send_all(served.input, request) catch { std.os.Errno { .. } => System.leave(1) }
         }
         System.leave(0)
     }
@@ -256,9 +275,9 @@ test "the confined kernel serves a session as before" {
 {"type":"execute","id":"after","code":"fn main(ctx: [u8]) -> u64 { ctx.len() }"}
 "#])?
             assert status == 0
-            // The output of version 0.1.2, which had no filters.
-            assert output == r#"{"event":"ready","protocol":3,"language":"blood"}
-{"event":"result","id":"text","text":"3"}
+            // The output of version 0.1.2, which had no filters, behind the first line.
+            assert output.starts_with("{\"event\":\"ready\",\"protocol\":3,\"language\":\"blood\"")
+            assert output[output.find("\n")? + 1..output.len()] == r#"{"event":"result","id":"text","text":"3"}
 {"event":"done","id":"text","status":"ok"}
 {"event":"host_request","id":"host-1","data":{"type":"rlm.ask","question":"q","text":"abc"}}
 {"event":"result","id":"ask","text":"yes"}
@@ -270,6 +289,123 @@ test "the confined kernel serves a session as before" {
 {"event":"result","id":"after","text":"3"}
 {"event":"done","id":"after","status":"ok"}
 "#
+        }
+    }
+}
+
+priv fn write_all(pipe: i32, text: str) needs { Raw } fails { std.os.Errno } {
+    let rest = std.bytes.of_str(text)
+    let written: u64 = 0
+    while written < rest.len() { written += Raw.write(WRITE_BYTES.to_i64(), pipe.to_i64(), rest.view_of()[written..rest.len()])?.to_u64() }
+}
+
+/// Answer each question at once and read nothing until the answer is written. Reading byte by
+/// byte leaves the next question in the buffer. An `interrupt` follows the `last` answer. Returns
+/// how many there were and the other events.
+priv fn answer_first(served: Served, answer: str, padding: str = "", last: u64 = 0) -> (u64, str) needs { Raw } fails { std.os.Errno, std.Malformed } {
+    let asked: u64 = 0
+    let events = std.bytes.Bytes.new()
+    let line = std.bytes.Bytes.new()
+    let byte: Vec<u8> = [0]
+    loop {
+        if Raw.read(READ.to_i64(), served.output.to_i64(), mut byte.items.slice_mut(0, 1))? == 0 { return (asked, "") }
+        line.push_byte(byte[0])
+        if byte[0] != '\n' { continue }
+        if line.view_of().starts_with(b"{\"event\":\"host_request\"") {
+            asked += 1
+            write_all(served.input, "{\"type\":\"host_reply\",\"id\":\"host-$asked\",\"data\":{\"status\":\"ok\",\"result\":\"$answer\"$padding}}\n")?
+            if asked == last { write_all(served.input, "{\"type\":\"interrupt\",\"id\":\"cell\"}\n")? }
+        } else { events.push_bytes(line.view_of()) }
+        if line.view_of().starts_with(b"{\"event\":\"done\",\"id\":\"cell\"") { return (asked, events.to_str()?) }
+        line.clear()
+    }
+}
+
+test "a host that answers before it reads on never blocks the kernel" {
+    provide { std.Unsafe } {
+        provide { System, Raw, jit_blood.Memory } {
+            for (is_piped, field, expected) in [(true, "", 1u64), (true, ",\"parallel\":4", 4), (false, "", 1), (false, ",\"parallel\":4", 4)] {
+                let served = if is_piped { fork_piped()? } else { fork_served()? }
+                if served.process == 0 { System.leave(main().to_i32()) }
+                if !is_piped {
+                    let smallest: i32 = 1
+                    let _ = Raw.set_option(SET_SOCKET_OPTION, served.input.to_i64(), SOCKET_LEVEL, SEND_BUFFER, mut smallest, 4)?
+                }
+                write_all(served.input, "{\"type\":\"context\",\"id\":\"text\",\"text\":\"${"x".repeat(40_000)}\"}\n")?
+                write_all(served.input, "{\"type\":\"execute\",\"id\":\"cell\",\"code\":\"fn main(ctx: [u8]) -> [u8] {\\n    for i in 0..2 { let _ = ask_later(b\\\"small\\\", ctx[0..1]) }\\n    for i in 0..2 { let _ = ask_later(b\\\"q\\\", ctx) }\\n    ctx\\n}\"$field}\n")?
+                let (asked, events) = answer_first(served, "y".repeat(60_000))?
+                assert asked == expected
+                assert events.contains("{\"event\":\"result\",\"id\":\"cell\",\"text\":\"${"x".repeat(40_000)}\"}\n{\"event\":\"done\",\"id\":\"cell\",\"status\":\"ok\"}\n")
+                for end in [served.input, served.output] { let _ = System.close(end)? }
+                let status: i32 = 0
+                let _ = System.waitpid(served.process, mut status, 0)?
+                assert status == 0
+            }
+        }
+    }
+}
+
+test "the replies to all questions fit in front of a cell that asks or computes" {
+    provide { std.Unsafe } {
+        provide { System, Raw, jit_blood.Memory } {
+            for (rest, last, expected) in [("0", 0u64, "{\"event\":\"result\",\"id\":\"cell\",\"text\":\"0\"}\n{\"event\":\"done\",\"id\":\"cell\",\"status\":\"ok\"}\n"), ("while true { let list: Vec<u64> = [1] }\\n    0", 64, "{\"event\":\"error\",\"id\":\"cell\",\"ename\":\"Interrupted\"")] {
+                let served = fork_piped()?
+                if served.process == 0 { System.leave(main().to_i32()) }
+                write_all(served.input, "{\"type\":\"context\",\"id\":\"text\",\"text\":\"${"x".repeat(8000)}\"}\n")?
+                write_all(served.input, "{\"type\":\"execute\",\"id\":\"cell\",\"code\":\"fn main(ctx: [u8]) -> u64 {\\n    for i in 0..64 { let _ = ask_later(b\\\"q\\\", ctx) }\\n    $rest\\n}\",\"parallel\":64,\"timeout_ms\":20000}\n")?
+                let (asked, end) = answer_first(served, "y".repeat(60_000), " ".repeat(10_000), last)?
+                assert asked == 64 && end.contains(expected)
+                for stream in [served.input, served.output] { let _ = System.close(stream)? }
+                let code: i32 = 0
+                let _ = System.waitpid(served.process, mut code, 0)?
+                assert code == 0
+            }
+        }
+    }
+}
+
+test "a wait for the output tells room from an output that is gone" {
+    provide { std.Unsafe } {
+        provide { System, Raw } {
+            for is_full in [false, true] {
+                let ends: Vec<i32> = [0, 0]
+                let _ = Raw.pipe(PIPE, mut ends.items.slice_mut(0, 2))?
+                assert Raw.call(CONTROL, ends[1].to_u64(), SET_PIPE_SIZE, 4096, 0, 0, 0)? == 4096
+                assert wait_output(ends[1], false)? is .Nothing
+                if is_full { write_all(ends[1], "x".repeat(4096))? }
+                let _ = System.close(ends[0])?
+                assert (try wait_output(ends[1], false)).is_err()
+                let _ = System.close(ends[1])?
+            }
+            assert (try wait_output(std.i32.MAX, false)).is_err()
+        }
+    }
+}
+
+test "a wait shows input and a report at the same time" {
+    provide { std.Unsafe } {
+        provide { System, Raw, jit_blood.Memory, jit_blood.Code } {
+            provide { Native } {
+                let input: Vec<i32> = [0, 0]
+                let _ = Raw.pipe(PIPE, mut input.items.slice_mut(0, 2))?
+                let process = System.fork()?
+                if process == 0 {
+                    let _ = Raw.call(DUPLICATE, input[0].to_u64(), 0, 0, 0, 0, 0)?
+                    write_all(input[1], "x")?
+                    let job = start(rlm.Cell { code: "fn main() -> u64 { 1 }", args: [], fuel: 9, chunk: 0 }, [])?
+                    let seen: Vec<rlm.Wake> = []
+                    for watches_input in [false, true] { seen.push(wait(job, .None, watches_input) catch { rlm.Error { .. } => .Nothing }) }
+                    let taken: Vec<u8> = [0]
+                    let _ = Raw.read(READ.to_i64(), 0, mut taken.items.slice_mut(0, 1))?
+                    seen.push(wait(job, .None, true) catch { rlm.Error { .. } => .Nothing })
+                    stop(job)
+                    System.leave(if seen[0] is .Report && seen[1] is .Both && seen[2] is .Report { 0 } else { 1 })
+                }
+                for end in input { let _ = System.close(end)? }
+                let status: i32 = 0
+                let _ = System.waitpid(process, mut status, 0)?
+                assert status == 0
+            }
         }
     }
 }

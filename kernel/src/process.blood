@@ -37,6 +37,12 @@ const TEXT: u8 = 't'
 const QUESTION: u8 = 'q'
 /// A question whose refusal the cell takes.
 const ATTEMPT: u8 = 'p'
+/// A question whose answer the cell takes later.
+const LATER: u8 = 'l'
+/// The number of an earlier question whose answer the cell needs now.
+const WANTED: u8 = 'w'
+/// The same for a cell that takes a refusal.
+const TRIED: u8 = 'v'
 const FAILURE: u8 = 'f'
 const ANSWER: u8 = 'a'
 const REFUSAL: u8 = 'r'
@@ -86,15 +92,18 @@ priv fn take(channel: i32) -> Packet needs { System } fails { rlm.Error } {
 
 priv fn text_of(bytes: [u8]) -> str fails { rlm.Error } { std.text.from_utf8_slice(bytes) ?? fail lost() }
 
-/// Ask the host from inside a cell and wait for its answer. None is a refusal, which only follows
-/// an `ATTEMPT`.
-priv fn ask(channel: i32, manner: u8, question: [u8], text: [u8]) -> Option<Vec<u8>> needs { System } fails { rlm.Error } {
+/// Put a question to the host from inside a cell.
+priv fn ask(channel: i32, manner: u8, question: [u8], text: [u8]) needs { System } fails { rlm.Error } {
     if question.is_empty() || question.len() > rlm.MAX_QUESTION { fail rlm.invalid("ask needs a question of 1 to 2048 bytes") }
     if text.len() > rlm.MAX_TEXT { fail rlm.invalid("ask takes at most 64 KiB of text") }
     if !std.bytes.is_valid_utf8(question) || !std.bytes.is_valid_utf8(text) { fail rlm.invalid("ask needs valid UTF-8") }
     put(channel, manner, question, text)?
+}
+
+/// Wait for an answer of the host. None is a refusal, which only reaches a cell that takes one.
+priv fn answer(channel: i32, takes_refusal: bool) -> Option<Vec<u8>> needs { System } fails { rlm.Error } {
     let Packet { kind, tail, .. } = take(channel)?
-    if kind == REFUSAL && manner == ATTEMPT { return .None }
+    if kind == REFUSAL && takes_refusal { return .None }
     if kind != ANSWER { fail lost() }
     .Some(move tail)
 }
@@ -154,16 +163,37 @@ priv fn wait(job: rlm.Job, limit: Option<u64>, watches_input: bool) -> rlm.Wake 
         std.os.Errno { code } if code == std.os.EINTR => return .Nothing
         std.os.Errno { .. } => fail rlm.Error { kind: "ProcessError", message: "cannot wait for the cell process" }
     }
-    if batch.items[0].revents != 0 { return .Report }
-    if watches_input && batch.items[1].revents != 0 { return .Input }
-    .Nothing
+    let has_report = batch.items[0].revents != 0
+    if watches_input && batch.items[1].revents != 0 { return if has_report { .Both } else { .Input } }
+    if has_report { .Report } else { .Nothing }
 }
 
-/// Take the message in which the cell ends or asks.
+/// Wait until `output` has room or, if wanted, standard input has something. It fails if nobody
+/// reads the output any more.
+priv fn wait_output(output: i32, watches_input: bool) -> rlm.Wake needs { System } fails { std.sys.IoError } {
+    let batch = std.os.poll_batch(output, std.os.POLLOUT)
+    if watches_input { batch.items[1] = std.os.PollFd { fd: 0, events: std.os.POLLIN, revents: 0 } }
+    loop {
+        let _ = System.poll(mut batch, if watches_input { 2 } else { 1 }, -1) catch {
+            std.os.Errno { code } if code == std.os.EINTR => continue
+            std.os.Errno { code } => fail std.sys.io_of(code, "<stdout>")
+        }
+        let seen = batch.items[0].revents
+        if seen == std.os.POLLOUT { return .Nothing }
+        if seen != 0 { fail std.sys.io_of(std.os.EPIPE, "<stdout>") }
+        return .Input
+    }
+}
+
+priv fn number_of(bytes: [u8]) -> u64 fails { rlm.Error } { std.num.parse_u64(text_of(bytes)?) ?? fail lost() }
+
+/// Take the message in which the cell ends or has something for the host.
 priv fn next(job: rlm.Job) -> rlm.Step needs { System } fails { rlm.Error } {
     let Packet { kind, head, tail } = take(job.channel)?
     if kind == QUESTION || kind == ATTEMPT { return .Asked { question: text_of(head)?, text: text_of(tail)?, takes_refusal: kind == ATTEMPT } }
-    if kind == NUMBER { return .Returned(.Number(std.num.parse_u64(text_of(tail)?) ?? fail lost())) }
+    if kind == LATER { return .Posted { question: text_of(head)?, text: text_of(tail)? } }
+    if kind == WANTED || kind == TRIED { return .Awaits { number: number_of(tail)?, takes_refusal: kind == TRIED } }
+    if kind == NUMBER { return .Returned(.Number(number_of(tail)?)) }
     if kind == TEXT { return .Returned(.Text(move tail)) }
     if kind == FAILURE { fail rlm.Error { kind: text_of(head)?, message: text_of(tail)? } }
     fail lost()

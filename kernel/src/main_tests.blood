@@ -20,12 +20,16 @@ fn main(ctx: [u8]) -> u64 {
 """
 
 /// Run a cell to its end. The host answers each question with its size and the size of the text.
+/// It answers a question of `ask_later` only when the cell wants it, with the number in front.
 priv fn outcome(code: str, args: Vec<u64>, fuel: u64, chunk: u64, context: [u8]) -> str needs { rlm.Engine } fails { rlm.Error } {
     let job = rlm.Engine.start(rlm.Cell { code: code.clone(), args: args.clone(), fuel, chunk }, context)?
     defer rlm.Engine.stop(job)
+    let posted: Vec<str> = []
     loop {
         match rlm.Engine.next(job)? {
             .Asked { question, text, .. } => rlm.Engine.answer(job, std.bytes.of_str("${question.len()} ${text.len()};"))?
+            .Posted { question, text } => posted.push("${posted.len()}: ${question.len()} ${text.len()};")
+            .Awaits { number, .. } => rlm.Engine.answer(job, std.bytes.of_str(posted[number]))?
             .Returned(.Number(value)) => return "$value"
             .Returned(.Text(bytes)) => return std.text.from_utf8_slice(bytes) ?? fail rlm.invalid("not UTF-8")
         }
@@ -448,7 +452,8 @@ priv fn half_refused(code: str) -> str needs { rlm.Engine } fails { rlm.Error } 
     let asked: u64 = 0
     loop {
         match rlm.Engine.next(job)? {
-            .Asked { takes_refusal, .. } => {
+            .Posted { .. } => {}
+            .Asked { takes_refusal, .. } | .Awaits { takes_refusal, .. } => {
                 asked += 1
                 if asked % 2 == 1 {
                     rlm.Engine.answer(job, "yes")?
@@ -491,6 +496,78 @@ test "a cell can handle a refused question" {
                 assert refusal(try half_refused(passes)) == "Refused"
             }
         }
+    }
+}
+
+test "a cell puts many questions and takes the answers later" {
+    provide { std.Unsafe } {
+        provide { System, jit_blood.Memory, jit_blood.Code } {
+            provide { Native } {
+                let lines = """
+                    fn main(ctx: [u8]) -> str {
+                        let count: u64 = 0
+                        let pos: u64 = 0
+                        while pos < ctx.len() {
+                            let end = ctx.find_byte(pos, ctx.len(), 10)
+                            let number = ask_later("line $$count", ctx[pos..end])
+                            if number != count { return "wrong number" }
+                            count += 1
+                            pos = end + 1
+                        }
+                        let direct = ask(b"and now?", ctx[0..1])
+                        let report = direct.to_str() ?? "?"
+                        while count > 0 {
+                            count -= 1
+                            let answer = answer_to(count)
+                            report.push(answer.to_str() ?? "?")
+                        }
+                        report
+                    }
+                    """
+                assert outcome(lines, [], rlm.MAX_FUEL, 0, std.bytes.of_str("a\nbcd\n✓\n"))? == "8 1;2: 6 3;1: 6 3;0: 6 1;"
+                let folded = "fn main(ctx: [u8], n: u64) -> u64 {\n    let next = ask_later(b\"q\", ctx)\n    if next > 0 { answer_to(next - 1).len() + n } else { n }\n}"
+                assert outcome(folded, [0], 999, 1, std.bytes.of_str("abc"))? == "14"
+                let named = "fn answer_to(n: u64) -> u64 { n }\nfn main() -> u64 { answer_to(ask(b\"q\", b\"t\").len()) }"
+                assert outcome(named, [], 99, 0, [])? == "4"
+                // The process of the cell checks the limit itself, so no report goes beyond it.
+                let many = "fn main(n: u64, taken: u64) -> u64 {\n    for i in 0..n { let _ = ask_later(b\"q\", b\"t\") }\n    for i in 0..taken { let _ = answer_to(i) }\n    ask_later(b\"q\", b\"t\") + ask(b\"q\", b\"t\").len()\n}"
+                assert refusal(try outcome(many, [rlm.MAX_OPEN + 1, 0], rlm.MAX_FUEL, 0, [])) == rlm.TOO_MANY_OPEN
+                assert refusal(try outcome(many, [rlm.MAX_OPEN, 0], rlm.MAX_FUEL, 0, [])) == rlm.TOO_MANY_OPEN
+                assert refusal(try outcome(many, [rlm.MAX_OPEN, 1], rlm.MAX_FUEL, 0, [])) == rlm.TOO_MANY_OPEN
+                assert outcome(many, [rlm.MAX_OPEN, 2], rlm.MAX_FUEL, 0, [])? == "1028"
+                let question = "fn main(ctx: [u8]) -> u64 { ask_later(ctx, ctx[0..0]) }"
+                assert refusal(try outcome(question, [], 9, 0, [])) == "ask needs a question of 1 to 2048 bytes"
+            }
+        }
+    }
+}
+
+test "a cell can handle a question that is refused later" {
+    provide { std.Unsafe } {
+        provide { System, jit_blood.Memory, jit_blood.Code } {
+            provide { Native } {
+                let code = """
+                    fn main() -> u64 {
+                        for i in 0..4 { let _ = ask_later(b"q", b"text") }
+                        let n: u64 = 0
+                        for i in 0..4 {
+                            let answer: [u8] = TAKE
+                            n += answer.len()
+                        }
+                        let last: [u8] = try_ask(b"q", b"text") ?? b"none"
+                        n + last.len()
+                    }
+                    """
+                assert half_refused(code.replace("TAKE", "try_answer_to(i) ?? continue"))? == "9 of 5"
+                assert refusal(try half_refused(code.replace("TAKE", "answer_to(i)"))) == "ended after 2"
+            }
+        }
+    }
+}
+
+test "the kernel names the version of its package" {
+    provide { std.sys.Host } {
+        assert std.sys.Fs.read_text("kernel/package.blood")?.contains("version: \"$VERSION\"")
     }
 }
 

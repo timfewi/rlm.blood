@@ -14,24 +14,31 @@ priv struct Running {
     since: u64
     chunk: u64
     save: Option<str>
-    /// Whether the cell goes on if the host refuses its last question.
-    takes_refusal: bool = false
+    questions: Questions
+    /// The answer that the cell waits for. Without one it computes.
+    awaited: Option<Awaited> = .None
 }
 
-/// A request that waits for the host, with the cell that asked if there is one.
+/// A cell that `takes_refusal` goes on if the host refuses the question.
+@derive(Copy)
+priv struct Awaited { number: u64, takes_refusal: bool }
+
+/// A `spawn` or `collect` that waits for the host.
 priv struct Pending {
     id: str
     token: str
-    cell: Option<Running>
 }
 
+/// There is a `cell` or a `pending` request or neither of them.
 priv struct Kernel {
     session: Session
-    /// The cell that computes. One that waits for an answer belongs to `pending`.
-    computing: Option<Running> = .None
+    cell: Option<Running> = .None
     pending: Option<Pending> = .None
     calls: u64 = 0
 }
+
+/// What the cells of a kernel can do, for the `ready` event.
+pub struct About { pub version: str, pub features: Vec<str> }
 
 priv fn quote(text: str) -> str { std.json.encode(text) }
 
@@ -70,7 +77,7 @@ priv fn fields(request: std.json.Cursor, allowed: Vec<str>) fails { Error, std.j
 }
 
 priv fn Kernel.start(mut k: Kernel, id: str, request: std.json.Cursor) needs { Engine, std.sys.Clock } fails { Error, std.json.Bad } {
-    fields(request, ["type", "id", "code", "args", "save", "fuel", "chunk", "timeout_ms"])?
+    fields(request, ["type", "id", "code", "args", "save", "fuel", "chunk", "timeout_ms", "parallel"])?
     let args: Vec<u64> = []
     if request.get_field("args")? is .Some(items) {
         let cursor = items
@@ -95,54 +102,60 @@ priv fn Kernel.start(mut k: Kernel, id: str, request: std.json.Cursor) needs { E
         if milliseconds == 0 || milliseconds > MAX_TIMEOUT_MS { fail invalid("expected timeout_ms from 1 to 3600000") }
         Option<u64>.Some(milliseconds * 1_000_000)
     } else { Option<u64>.None }
+    let parallel = request.u64_or("parallel", 1)?
+    if parallel == 0 || parallel > MAX_PARALLEL { fail invalid("expected parallel from 1 to 64") }
     let since = std.sys.Clock.now()
     let job = Engine.start(cell, k.session.context.view_of())?
-    k.computing = .Some(Running { id: id.clone(), job, left, since, chunk: cell.chunk, save })
+    k.cell = .Some(Running { id: id.clone(), job, left, since, chunk: cell.chunk, save, questions: new_questions(parallel) })
 }
 
-/// Take the time since the last call off the limit. None if there was less left.
-priv fn Running.charge(mut cell: Running) -> Option<()> needs { std.sys.Clock } {
+/// Take the time since the last call off the limit.
+priv fn Running.charge(mut cell: Running) needs { std.sys.Clock } {
     let now = std.sys.Clock.now()
     let passed = now - cell.since
     cell.since = now
-    let .Some(left) = cell.left else { return .Some(()) }
-    if passed > left { return .None }
-    cell.left = .Some(left - passed)
-    .Some(())
+    let .Some(left) = cell.left else { return }
+    cell.left = .Some(left - std.num.min(passed, left))
 }
 
-/// Wait for the computing cell once. The result is empty while it goes on.
-priv fn Kernel.compute(mut k: Kernel, mut inbox: Inbox) -> str needs { Engine, std.sys.Clock, std.sys.Stdio } fails { std.sys.IoError } {
-    let .Some(cell) = std.mem.replace(mut k.computing, .None) else { return "" }
+/// Wait for the computing cell once. The result is empty while it goes on. An `interrupt` that
+/// comes together with a report still stops the cell. With no time left this is a last look, so
+/// that a report counts which came while the kernel did something else.
+priv fn Kernel.compute(mut k: Kernel, mut inbox: Inbox) -> str needs { Engine, std.sys.Clock, std.sys.Stdio } {
+    let .Some(cell) = std.mem.replace(mut k.cell, .None) else { return "" }
     let is_interrupted = take_interrupt(mut inbox, cell.id)
-    cell.charge() ?? return ended(cell, "Timeout", "time limit reached")
     if is_interrupted { return ended(cell, "Interrupted", "cell stopped") }
-    let wake = Engine.wait(cell.job, cell.left, has_room(inbox)) catch {
+    cell.charge()
+    let is_last = cell.left == .Some(0)
+    let wake = Engine.wait(cell.job, cell.left, has_room(inbox, cell.questions.sent.len())) catch {
         Error { kind, message } => return ended(cell, kind, message)
     }
-    cell.charge() ?? return ended(cell, "Timeout", "time limit reached")
-    if cell.left == .Some(0) && !(wake is .Report) { return ended(cell, "Timeout", "time limit reached") }
-    if wake is .Report { return k.advance(move cell) }
-    k.computing = .Some(move cell)
-    if wake is .Input { read_ahead(mut inbox)? }
-    ""
+    cell.charge()
+    let has_report = wake is .Report || wake is .Both
+    if is_last && !has_report { return ended(cell, "Timeout", "time limit reached") }
+    if wake is .Input || wake is .Both { read_ahead(mut inbox) }
+    if !has_report || inbox.failure.is_some() {
+        k.cell = .Some(move cell)
+        return ""
+    }
+    if take_interrupt(mut inbox, cell.id) { return ended(cell, "Interrupted", "cell stopped") }
+    k.advance(move cell)
 }
 
-/// Wait for the host together with the cell that asked. That cell has nothing to say until it
-/// gets its answer, so a report means that its process is gone.
-priv fn Kernel.watch(mut k: Kernel, job: Job, mut inbox: Inbox) -> str needs { Engine, std.sys.Stdio } fails { std.sys.IoError } {
-    let wake = Engine.wait(job, .None, true) catch { Error { .. } => .Report }
-    if wake is .Input { read_ahead(mut inbox)? }
-    if !(wake is .Report) { return "" }
-    let .Some(pending) = std.mem.replace(mut k.pending, .None) else { return "" }
-    let .Some(cell) = pending.cell else { return "" }
+/// Whether the process of a cell that waits for the host is gone. Such a cell has nothing to
+/// say until it gets its answer, so any report means that.
+priv fn Kernel.is_orphaned(k: Kernel) -> bool needs { Engine } {
+    let .Some(cell) = k.cell else { return false }
+    let wake = Engine.wait(cell.job, .Some(0), false) catch { Error { .. } => .Report }
+    cell.awaited.is_some() && wake is .Report
+}
+
+priv fn Kernel.orphan(mut k: Kernel) -> str needs { Engine } {
+    let .Some(cell) = std.mem.replace(mut k.cell, .None) else { return "" }
     ended(cell, "ProcessError", "the cell process ended while it waited for the host")
 }
 
-/// The cell that waits for the answer of the host.
-priv fn Kernel.asking(k: Kernel) -> Option<Job> {
-    if k.pending is .Some(pending) && pending.cell is .Some(cell) { .Some(cell.job) } else { .None }
-}
+priv fn Kernel.is_computing(k: Kernel) -> bool { k.cell is .Some(cell) && cell.awaited.is_none() }
 
 /// Stop a cell that did not return.
 priv fn ended(cell: Running, kind: str, message: str) -> str needs { Engine } {
@@ -150,18 +163,25 @@ priv fn ended(cell: Running, kind: str, message: str) -> str needs { Engine } {
     error_event(.Some(cell.id.clone()), kind, message)
 }
 
-/// Take the report of a cell that has returned, failed or asks the host.
-priv fn Kernel.advance(mut k: Kernel, move cell: Running) -> str needs { Engine } {
+/// Take the report of a cell that has returned, failed or has something for the host.
+priv fn Kernel.advance(mut k: Kernel, move cell: Running) -> str needs { Engine, std.sys.Clock } {
     let step = Engine.next(cell.job) catch { Error { kind, message } => return ended(cell, kind, message) }
     match step {
         .Asked { question, text, takes_refusal } => {
-            if question.is_empty() || question.len() > MAX_QUESTION || text.len() > MAX_TEXT {
-                return ended(cell, "RequestError", "the question of the cell is outside the limits")
-            }
-            let data = "{\"type\":\"rlm.ask\",\"question\":${quote(question)},\"text\":${quote(text)}}"
-            let id = cell.id.clone()
-            cell.takes_refusal = takes_refusal
-            k.forward(id, data, .Some(move cell))
+            add_question(mut cell.questions, DIRECT, move question, move text) catch { Error { kind, message } => return ended(cell, kind, message) }
+            cell.awaited = .Some(Awaited { number: DIRECT, takes_refusal })
+            k.proceed(move cell)
+        }
+        .Posted { question, text } => {
+            let number = cell.questions.posted
+            add_question(mut cell.questions, number, move question, move text) catch { Error { kind, message } => return ended(cell, kind, message) }
+            cell.questions.posted += 1
+            k.proceed(move cell)
+        }
+        .Awaits { number, takes_refusal } => {
+            if !is_open(cell.questions, number) { return ended(cell, "RequestError", "answer_to takes each number from ask_later once") }
+            cell.awaited = .Some(Awaited { number, takes_refusal })
+            k.proceed(move cell)
         }
         .Returned(output) => {
             let text = finish(mut k.session, output, cell.chunk, cell.save) catch {
@@ -179,15 +199,48 @@ priv fn Kernel.range(k: Kernel, request: std.json.Cursor) -> str fails { Error, 
     k.session.excerpt(start, end)?
 }
 
-priv fn Kernel.forward(mut k: Kernel, id: str, data: str, move cell: Option<Running>) -> str {
+/// Hand over the answer that the cell waits for if it is there, and send the host the questions
+/// that it may get now. The clock of the cell stands still from the report that it needs an
+/// answer until it has it. Without time left it can get none, so it ends at once.
+priv fn Kernel.proceed(mut k: Kernel, move cell: Running) -> str needs { Engine, std.sys.Clock } {
+    if cell.awaited.is_some() && cell.left == .Some(0) { return ended(cell, "Timeout", "time limit reached") }
+    if cell.awaited is .Some(awaited) && cell.questions.answers.remove(awaited.number) is .Some(answer) {
+        if answer is .Err(message) && !awaited.takes_refusal { return ended(cell, "HostError", message) }
+        cell.awaited = .None
+        let passed = match answer {
+            .Ok(text) => try Engine.answer(cell.job, std.bytes.of_str(text))
+            .Err(_) => try Engine.refuse(cell.job)
+        }
+        if passed is .Err(error) { return ended(cell, error.kind, error.message) }
+        cell.since = std.sys.Clock.now()
+    }
+    let requests = ""
+    loop {
+        let .Some(Question { number, question, text }) = next_question(mut cell.questions) else { break }
+        let token = k.next_token()
+        requests.push(host_request(token, "{\"type\":\"rlm.ask\",\"question\":${quote(question)},\"text\":${quote(text)}}"))
+        cell.questions.sent.insert(move token, number)
+    }
+    k.cell = .Some(move cell)
+    requests
+}
+
+priv fn Kernel.next_token(mut k: Kernel) -> str {
     k.calls += 1
-    let token = "host-${k.calls}"
-    k.pending = .Some(Pending { id: id.clone(), token: token.clone(), cell: move cell })
-    "{\"event\":\"host_request\",\"id\":\"$token\",\"data\":$data}\n"
+    "host-${k.calls}"
+}
+
+priv fn host_request(token: str, data: str) -> str { "{\"event\":\"host_request\",\"id\":\"$token\",\"data\":$data}\n" }
+
+priv fn Kernel.forward(mut k: Kernel, id: str, data: str) -> str {
+    let token = k.next_token()
+    let request = host_request(token, data)
+    k.pending = .Some(Pending { id: id.clone(), token: move token })
+    request
 }
 
 priv fn Kernel.handle(mut k: Kernel, id: str, op: str, request: std.json.Cursor) -> str needs { Engine, std.sys.Clock } fails { Error, std.json.Bad } {
-    if k.pending.is_some() { fail invalid("waiting for host_reply") }
+    if k.pending.is_some() || k.cell.is_some() { fail invalid("waiting for host_reply") }
     if op == "execute" {
         k.start(id, request)?
         return ""
@@ -220,13 +273,13 @@ priv fn Kernel.handle(mut k: Kernel, id: str, op: str, request: std.json.Cursor)
         let question = bounded(request.field("question")?, MAX_QUESTION, SPAWN_RANGE)?
         if name.is_empty() || question.is_empty() { fail invalid(SPAWN_RANGE) }
         let prompt = "$question\n\n${k.range(request)?}"
-        return k.forward(id, "{\"type\":\"rlm.run\",\"prompt\":${quote(prompt)},\"kwargs\":{\"name\":${quote(name)}}}", .None)
+        return k.forward(id, "{\"type\":\"rlm.run\",\"prompt\":${quote(prompt)},\"kwargs\":{\"name\":${quote(name)}}}")
     }
     if op == "collect" {
         fields(request, ["type", "id", "target"])?
         let target = bounded(request.field("target")?, MAX_TARGET, "invalid target")?
         if target.is_empty() { fail invalid("invalid target") }
-        return k.forward(id, "{\"type\":\"rlm.collect\",\"targets\":[${quote(target)}],\"timeout_ms\":0}", .None)
+        return k.forward(id, "{\"type\":\"rlm.collect\",\"targets\":[${quote(target)}],\"timeout_ms\":0}")
     }
     fail invalid("unsupported request")
 }
@@ -240,8 +293,8 @@ priv fn refusal(data: std.json.Cursor) -> Option<str> fails { std.json.Bad } {
 }
 
 priv fn Kernel.reply(mut k: Kernel, token: str, request: std.json.Cursor) -> str needs { Engine, std.sys.Clock } fails { std.json.Bad } {
-    let .Some(pending) = k.pending else { return "" }
-    if token != pending.token { return "" }
+    let is_for_cell = k.cell is .Some(cell) && cell.questions.sent.contains(token)
+    if !is_for_cell && !(k.pending is .Some(pending) && pending.token == token) { return "" }
     let data = request.field("data")?
     let status = data.field("status")?.as_str()?
     let answer: Result<str, str> = if status == "ok" {
@@ -249,7 +302,7 @@ priv fn Kernel.reply(mut k: Kernel, token: str, request: std.json.Cursor) -> str
         let raw = value.raw()?
         if raw.len() > 65_536 {
             .Err("reply exceeds 64 KiB")
-        } else if pending.cell.is_some() && value.kind()? == .Str {
+        } else if is_for_cell && value.kind()? == .Str {
             .Ok(value.as_str()?)
         } else {
             .Ok(std.text.from_utf8_slice(raw) ?? return malformed())
@@ -257,31 +310,24 @@ priv fn Kernel.reply(mut k: Kernel, token: str, request: std.json.Cursor) -> str
     } else {
         .Err(refusal(data)? ?? "host rejected the request")
     }
-    let Pending { id, cell, .. } = std.mem.replace(mut k.pending, .None) ?? return ""
-    let .Some(running) = move cell else {
-        return match answer {
-            .Ok(text) => result(id, text)
-            .Err(message) => error_event(.Some(id.clone()), "HostError", message)
-        }
+    if is_for_cell {
+        let .Some(cell) = std.mem.replace(mut k.cell, .None) else { return "" }
+        keep_answer(mut cell.questions, token, move answer)
+        return k.proceed(move cell)
     }
-    if answer is .Err(message) && !running.takes_refusal { return ended(running, "HostError", message) }
-    running.since = std.sys.Clock.now()
-    let passed = match answer {
-        .Ok(text) => try Engine.answer(running.job, std.bytes.of_str(text))
-        .Err(_) => try Engine.refuse(running.job)
+    let .Some(Pending { id, .. }) = std.mem.replace(mut k.pending, .None) else { return "" }
+    match answer {
+        .Ok(text) => result(id, text)
+        .Err(message) => error_event(.Some(id.clone()), "HostError", message)
     }
-    if passed is .Err(error) { return ended(running, error.kind, error.message) }
-    k.computing = .Some(move running)
-    ""
 }
 
 priv fn Kernel.cancel(mut k: Kernel, id: str) -> str needs { Engine } {
-    let .Some(pending) = k.pending else { return "" }
-    if !id.is_empty() && id != pending.id { return "" }
-    let cancelled = pending.id.clone()
-    if pending.cell is .Some(running) { Engine.stop(running.job) }
+    let current = if k.cell is .Some(cell) { cell.id.clone() } else if k.pending is .Some(pending) { pending.id.clone() } else { return "" }
+    if !id.is_empty() && id != current { return "" }
+    if std.mem.replace(mut k.cell, .None) is .Some(cell) { Engine.stop(cell.job) }
     k.pending = .None
-    error_event(.Some(move cancelled), "Interrupted", "host wait cancelled")
+    error_event(.Some(move current), "Interrupted", "host wait cancelled")
 }
 
 priv fn type_of(request: std.json.Cursor) -> str fails { std.json.Bad } { request.field("type")?.as_str()? }
@@ -321,44 +367,101 @@ priv fn Kernel.dispatch(mut k: Kernel, bytes: [u8]) -> Option<str> needs { Engin
     .Some(move output)
 }
 
-priv fn Kernel.line(mut k: Kernel, line: Line) -> bool needs { Engine, std.sys.Clock, std.sys.Stdio } fails { std.sys.IoError } {
+/// Write events for the host. It may be writing itself and read nothing until that is done, so
+/// the input is read on while the output waits. Until there is room no other event could reach
+/// it, so this time does not count for the limit of a cell that computes, but the writing
+/// does. An `interrupt` for that cell or a broken input still ends the open request at
+/// once, and its last events follow these.
+priv fn Kernel.emit(mut k: Kernel, mut inbox: Inbox, text: str) needs { Engine, std.sys.Clock, std.sys.Stdio } fails { std.sys.IoError } {
+    if text.is_empty() { return }
+    let events = std.bytes.Bytes.new()
+    events.push_bytes(std.bytes.of_str(text))
+    let waited: u64 = 0
+    let since = std.sys.Clock.now()
+    let start: u64 = 0
+    while start < events.len() {
+        let is_interrupted = k.cell is .Some(cell) && cell.awaited.is_none() && take_interrupt(mut inbox, cell.id)
+        if is_interrupted || inbox.failure.is_some() { events.push_bytes(std.bytes.of_str(k.stop())) }
+        if Engine.wait_output(has_room(inbox, MAX_PARALLEL))? is .Input {
+            read_ahead(mut inbox)
+            continue
+        }
+        waited += std.sys.Clock.now() - since
+        let end = std.num.min(start + PIECE, events.len())
+        std.sys.Stdio.write_out(events.view_of()[start..end])?
+        start = end
+        since = std.sys.Clock.now()
+    }
+    let .Some(cell) = std.mem.replace(mut k.cell, .None) else { return }
+    cell.since += waited
+    k.cell = .Some(move cell)
+}
+
+priv fn Kernel.line(mut k: Kernel, line: Line, mut inbox: Inbox) -> bool needs { Engine, std.sys.Clock, std.sys.Stdio } fails { std.sys.IoError } {
     if line.is_oversized {
-        std.sys.Stdio.write_out(error_event(.None, "ProtocolError", "frame exceeds 1 MiB"))?
+        k.emit(mut inbox, error_event(.None, "ProtocolError", "frame exceeds 1 MiB"))?
         return true
     }
     let response = k.dispatch(line.bytes.view_of()) ?? .Some(malformed())
     let .Some(text) = response else { return false }
-    if !text.is_empty() { std.sys.Stdio.write_out(text)? }
+    k.emit(mut inbox, text)?
     true
 }
 
 /// Serve one session until `shutdown` or the end of the input. A cell that still runs or waits
-/// is stopped and its request ended in any case, also after a failed read or write.
-pub fn serve() needs { Engine, std.sys.Clock, std.sys.Stdio } fails { std.sys.IoError } {
+/// is stopped in any case. Its request is ended too, unless a write has failed.
+pub fn serve() needs { Engine, std.sys.Clock, std.sys.Stdio } fails { std.sys.IoError } { serve_session("")? }
+
+/// Serve one session and tell the host at the start what the cells can do.
+pub fn serve_as(about: About) needs { Engine, std.sys.Clock, std.sys.Stdio } fails { std.sys.IoError } {
+    serve_session(",\"version\":${quote(about.version)},\"features\":${std.json.encode(about.features)}")?
+}
+
+priv fn serve_session(about: str) needs { Engine, std.sys.Clock, std.sys.Stdio } fails { std.sys.IoError } {
     let kernel = Kernel { session: Session.new() }
-    let outcome = try kernel.run()
-    let last = if kernel.computing is .Some(cell) { ended(cell, "Interrupted", "cell stopped") } else { kernel.cancel("") }
-    let written = try std.sys.Stdio.write_out(last)
+    let outcome = try kernel.run(about)
+    if outcome is .Err(_) { let _ = kernel.stop() }
     outcome?
-    written?
+}
+
+/// End the request that is still open.
+priv fn Kernel.stop(mut k: Kernel) -> str needs { Engine } {
+    if !k.is_computing() { return k.cancel("") }
+    let .Some(cell) = std.mem.replace(mut k.cell, .None) else { return "" }
+    ended(cell, "Interrupted", "cell stopped")
 }
 
 /// Answer the lines in order. Only an `interrupt` overtakes others, because it has to reach the
-/// cell that computes.
-priv fn Kernel.run(mut kernel: Kernel) needs { Engine, std.sys.Clock, std.sys.Stdio } fails { std.sys.IoError } {
+/// cell that computes. If the input breaks, no cell goes on, but each line in front of that is
+/// still answered.
+priv fn Kernel.run(mut kernel: Kernel, about: str) needs { Engine, std.sys.Clock, std.sys.Stdio } fails { std.sys.IoError } {
     let inbox = new_inbox()
-    std.sys.Stdio.write_out("{\"event\":\"ready\",\"protocol\":3,\"language\":\"blood\"}\n")?
+    kernel.emit(mut inbox, "{\"event\":\"ready\",\"protocol\":3,\"language\":\"blood\"$about}\n")?
     loop {
-        if kernel.computing.is_some() {
-            let text = kernel.compute(mut inbox)?
-            if !text.is_empty() { std.sys.Stdio.write_out(text)? }
+        if inbox.failure.is_some() && (kernel.cell.is_some() || kernel.pending.is_some()) {
+            let text = kernel.stop()
+            kernel.emit(mut inbox, text)?
+        } else if kernel.is_computing() {
+            let text = kernel.compute(mut inbox)
+            kernel.emit(mut inbox, text)?
+        } else if kernel.is_orphaned() {
+            let text = kernel.orphan()
+            kernel.emit(mut inbox, text)?
         } else if take_line(mut inbox) is .Some(line) {
-            if !kernel.line(line)? { break }
+            if !kernel.line(line, mut inbox)? { break }
         } else if inbox.has_ended {
             break
-        } else if kernel.asking() is .Some(job) {
-            let text = kernel.watch(job, mut inbox)?
-            if !text.is_empty() { std.sys.Stdio.write_out(text)? }
-        } else { read_ahead(mut inbox)? }
+        } else if kernel.cell is .Some(cell) {
+            let wake = Engine.wait(cell.job, .None, true) catch { Error { .. } => .Report }
+            if wake is .Input {
+                read_ahead(mut inbox)
+            } else if !(wake is .Nothing) {
+                let text = kernel.orphan()
+                kernel.emit(mut inbox, text)?
+            }
+        } else { read_ahead(mut inbox) }
     }
+    let text = kernel.stop()
+    kernel.emit(mut inbox, text)?
+    if inbox.failure is .Some(error) { fail error }
 }

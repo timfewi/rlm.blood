@@ -1,6 +1,9 @@
 namespace rlm_kernel
 
 const WORK_LIMIT: u64 = 500_000_000_000
+/// The version in package.blood.
+const VERSION: str = "0.1.12"
+const FEATURES: [str; 7] = ["ask", "try_ask", "ask_later", "lists", "texts", "structs", "enums"]
 
 priv fn release(move loaded: jit_blood.Loaded) needs { jit_blood.Memory } fails { rlm.Error } {
     jit_blood.release(move loaded) catch {
@@ -8,12 +11,9 @@ priv fn release(move loaded: jit_blood.Loaded) needs { jit_blood.Memory } fails 
     }
 }
 
-/// The position of `try_ask` in `host_functions`.
-const TRY_ASK: u64 = 1
-
-/// What a cell can call. A refused `ask` ends the cell, and `try_ask` fails with `Refused`. They
-/// are left out for a source without their names, because the way to the host counts in the work
-/// of each pass.
+/// What a cell can call. A refusal ends a cell that used `ask` or `answer_to`, while `try_ask` and
+/// `try_answer_to` fail with `Refused`. Functions without a use in the source are left out, because
+/// the way to the host counts in the work of each pass.
 priv fn host_functions(source: str) -> Vec<jit_blood.HostFunction> {
     let functions: Vec<jit_blood.HostFunction> = []
     if source.contains("ask") {
@@ -22,13 +22,30 @@ priv fn host_functions(source: str) -> Vec<jit_blood.HostFunction> {
     if source.contains("try_ask") {
         functions.push(jit_blood.HostFunction { name: "try_ask", parameters: [.Bytes, .Bytes], result: .Bytes, errors: [jit_blood.ErrorType { name: "Refused" }] })
     }
+    if source.contains("ask_later") {
+        functions.push(jit_blood.HostFunction { name: "ask_later", parameters: [.Bytes, .Bytes], result: .U64 })
+        functions.push(jit_blood.HostFunction { name: "answer_to", parameters: [.U64], result: .Bytes })
+        if source.contains("try_answer_to") {
+            functions.push(jit_blood.HostFunction { name: "try_answer_to", parameters: [.U64], result: .Bytes, errors: [jit_blood.ErrorType { name: "Refused" }] })
+        }
+    }
     functions
 }
 
-priv fn put_question(channel: i32, request: jit_blood.Request) -> jit_blood.Answer needs { System } fails { rlm.Error } {
-    let manner = if request.function == TRY_ASK { ATTEMPT } else { QUESTION }
-    match ask(channel, manner, request.text(0), request.text(1))? {
-        .Some(answer) => .Text(move answer)
+/// Run a host function for the cell. `posted` counts the questions of `ask_later`.
+priv fn call_host(channel: i32, name: str, request: jit_blood.Request, posted: u64) -> jit_blood.Answer needs { System } fails { rlm.Error } {
+    if name == "ask_later" {
+        ask(channel, LATER, request.text(0), request.text(1))?
+        return .Number(posted)
+    }
+    let takes_refusal = name.starts_with("try_")
+    if name.ends_with("ask") {
+        ask(channel, if takes_refusal { ATTEMPT } else { QUESTION }, request.text(0), request.text(1))?
+    } else {
+        put(channel, if takes_refusal { TRIED } else { WANTED }, "", "${request.arguments[0]}")?
+    }
+    match answer(channel, takes_refusal)? {
+        .Some(text) => .Text(move text)
         .None => .Failed(0, [])
     }
 }
@@ -47,7 +64,8 @@ priv fn describe(error: jit_blood.ErrorType, values: [u64]) -> str {
 /// Compile once, then carry the scalar and the remaining fuel across chunks.
 /// Each entry is free in the JIT so reserve one unit for it here.
 priv fn evaluate(channel: i32, cell: rlm.Cell, context: [u8]) -> rlm.Output needs { System, jit_blood.Memory, jit_blood.Code, std.Unsafe } fails { rlm.Error, jit_blood.SourceError, jit_blood.UnknownEntry, jit_blood.Unsupported, jit_blood.BadArguments, jit_blood.BadAnswer, std.os.Errno } {
-    let image = jit_blood.lower_with(cell.code, host_functions(cell.code))?.image("main")?
+    let functions = host_functions(cell.code)
+    let image = jit_blood.lower_with(cell.code, functions)?.image("main")?
     let is_text = image.result_type() == .Bytes || image.result_type() == .Text
     if !is_text && image.result_type() != .U64 { fail rlm.invalid("main must return u64, [u8] or str") }
     if is_text && cell.chunk > 0 { fail rlm.invalid("a fold must return u64") }
@@ -58,10 +76,20 @@ priv fn evaluate(channel: i32, cell: rlm.Cell, context: [u8]) -> rlm.Output need
     defer release(move loaded)?
     let args = cell.args.clone()
     let start: u64 = 0
+    let posted: u64 = 0
+    let taken: u64 = 0
     loop {
         if fuel == 0 { fail rlm.Error { kind: "Trap", message: "fuel_exhausted" } }
         let end = if cell.chunk == 0 { context.len() } else { std.num.min(start + cell.chunk, context.len()) }
-        let report = loaded.run_with(args, context[start..end], fuel - 1) { request => put_question(channel, request)? }?
+        let report = loaded.run_with(args, context[start..end], fuel - 1) { request =>
+            let name = functions[request.function].name
+            let takes_earlier = name.ends_with("answer_to")
+            if !takes_earlier && posted - taken == rlm.MAX_OPEN { fail rlm.invalid(rlm.TOO_MANY_OPEN) }
+            let answer = call_host(channel, name, request, posted)?
+            if takes_earlier { taken += 1 }
+            if answer is .Number(_) { posted += 1 }
+            answer
+        }?
         let result = match report.outcome {
             .Returned(value) => value
             .Failed(error) => fail rlm.Error { kind: "CellError", message: describe(errors[error], report.fields()) }
@@ -103,6 +131,7 @@ priv layer Native: rlm.Engine needs { System, jit_blood.Memory, jit_blood.Code, 
     fn answer(job: rlm.Job, text: [u8]) fails { rlm.Error } { put(job.channel, ANSWER, "", text)? }
     fn refuse(job: rlm.Job) fails { rlm.Error } { put(job.channel, REFUSAL, "", "")? }
     fn stop(job: rlm.Job) { stop(job) }
+    fn wait_output(watches_input: bool) -> rlm.Wake fails { std.sys.IoError } { wait_output(1, watches_input)? }
 }
 
 pub fn main() -> u8 {
@@ -116,7 +145,7 @@ pub fn main() -> u8 {
                     }
                 }
                 provide { Native } {
-                    rlm.serve() catch { std.sys.IoError { .. } => return 1 }
+                    rlm.serve_as(rlm.About { version: VERSION.clone(), features: FEATURES.to_vec() }) catch { std.sys.IoError { .. } => return 1 }
                     0
                 }
             }

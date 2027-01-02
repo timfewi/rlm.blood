@@ -13,6 +13,8 @@ priv struct Inbox {
     rest: std.bytes.Bytes
     is_oversized: bool = false
     has_ended: bool = false
+    /// Why the input ended if it broke. The session still settles the lines in front of that.
+    failure: Option<std.sys.IoError> = .None
     /// Bytes of the waiting lines with their line feeds.
     waiting: u64 = 0
     /// The first lines that hold no `interrupt` for the cell that computes.
@@ -28,10 +30,11 @@ const READ_SIZE: u64 = 65_536
 
 priv fn new_inbox() -> Inbox { Inbox { lines: std.VecDeque.new<Line>(), rest: std.bytes.Bytes.new() } }
 
-/// Whether to read ahead while a cell computes. What does not fit waits in the pipe of the host.
-/// A line that has begun may always end, because its own limit bounds it.
-priv fn has_room(inbox: Inbox) -> bool {
-    !inbox.has_ended && inbox.waiting <= MAX_WAITING && inbox.lines.len() <= MAX_LINES
+/// Whether to read ahead while a cell computes or output waits. There is always room for
+/// `replies` to the questions that the host has, with their line feeds. What does not fit waits
+/// in the pipe of the host. A line that has begun may always end, because its own limit bounds it.
+priv fn has_room(inbox: Inbox, replies: u64) -> bool {
+    !inbox.has_ended && inbox.waiting <= MAX_WAITING + replies * (MAX_FRAME + 1) && inbox.lines.len() <= MAX_LINES + replies
 }
 
 priv fn close_line(mut inbox: Inbox) {
@@ -48,9 +51,16 @@ priv fn close_line(mut inbox: Inbox) {
 }
 
 /// Read once. The end of the input also ends a last line without a line feed.
-priv fn read_ahead(mut inbox: Inbox) needs { std.sys.Stdio } fails { std.sys.IoError } {
+priv fn read_ahead(mut inbox: Inbox) needs { std.sys.Stdio } {
     let chunk = std.bytes.Bytes.new()
-    if std.sys.Stdio.read_in_max(mut chunk, READ_SIZE)? == 0 {
+    let count = std.sys.Stdio.read_in_max(mut chunk, READ_SIZE) catch {
+        error => {
+            inbox.failure = .Some(move error)
+            inbox.has_ended = true
+            return
+        }
+    }
+    if count == 0 {
         inbox.has_ended = true
         if !inbox.rest.is_empty() { close_line(mut inbox) }
         return
