@@ -41,6 +41,7 @@
           pkgs.gnumake
           pkgs.nixVersions.latest
           pkgs.just
+          pkgs.python3
           pkgs.diffutils
           pkgs.nixfmt
           pkgs.biome
