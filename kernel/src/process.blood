@@ -34,6 +34,8 @@ const DIE_WITH_PARENT: i32 = 1
 /// The kinds of packets.
 const NUMBER: u8 = 'n'
 const TEXT: u8 = 't'
+/// A piece of a long text in front of its last one.
+const PART: u8 = 's'
 const QUESTION: u8 = 'q'
 /// A question whose refusal the cell takes.
 const ATTEMPT: u8 = 'p'
@@ -112,7 +114,14 @@ priv fn answer(channel: i32, takes_refusal: bool) -> Option<Vec<u8>> needs { Sys
 priv fn work(channel: i32, cell: rlm.Cell, context: [u8]) needs { System, jit_blood.Memory, jit_blood.Code, std.Unsafe } fails { rlm.Error } {
     match try run(channel, cell, context) {
         .Ok(.Number(value)) => put(channel, NUMBER, "", "$value")?
-        .Ok(.Text(bytes)) => put(channel, TEXT, "", bytes)?
+        .Ok(.Text(bytes)) => {
+            let start: u64 = 0
+            while bytes.len() - start > rlm.MAX_TEXT {
+                put(channel, PART, "", bytes.view_of()[start..start + rlm.MAX_TEXT])?
+                start += rlm.MAX_TEXT
+            }
+            put(channel, TEXT, "", bytes.view_of()[start..bytes.len()])?
+        }
         .Err(error) => put(channel, FAILURE, error.kind, error.message)?
     }
 }
@@ -194,6 +203,7 @@ priv fn next(job: rlm.Job) -> rlm.Step needs { System } fails { rlm.Error } {
     if kind == LATER { return .Posted { question: text_of(head)?, text: text_of(tail)? } }
     if kind == WANTED || kind == TRIED { return .Awaits { number: number_of(tail)?, takes_refusal: kind == TRIED } }
     if kind == NUMBER { return .Returned(.Number(number_of(tail)?)) }
+    if kind == PART { return .Part(move tail) }
     if kind == TEXT { return .Returned(.Text(move tail)) }
     if kind == FAILURE { fail rlm.Error { kind: text_of(head)?, message: text_of(tail)? } }
     fail lost()

@@ -410,7 +410,7 @@ test "a wait shows input and a report at the same time" {
     }
 }
 
-test "the confined kernel accepts the largest context" {
+test "the confined kernel accepts the largest context and saves it" {
     provide { std.Unsafe } {
         provide { System, Raw, jit_blood.Memory } {
             let served = fork_served()?
@@ -424,10 +424,22 @@ test "the confined kernel accepts the largest context" {
                 left -= size
             }
             requests.push("{\"type\":\"execute\",\"id\":\"size\",\"code\":\"fn main(ctx: [u8]) -> u64 { ctx.len() }\"}\n")
+            requests.push("{\"type\":\"execute\",\"id\":\"copy\",\"code\":\"fn main(ctx: [u8]) -> [u8] { ctx }\",\"save\":\"all\"}\n")
+            requests.push("{\"type\":\"context\",\"id\":\"more\",\"name\":\"other\",\"text\":\"y\"}\n")
+            requests.push("{\"type\":\"context\",\"id\":\"empty\",\"text\":\"\"}\n")
+            requests.push("{\"type\":\"execute\",\"id\":\"again\",\"from\":\"all\",\"code\":\"fn main(ctx: [u8]) -> u64 { ctx.count_byte(120) }\"}\n")
             let (status, output) = converse(served, requests)?
             assert status == 0
             assert output.ends_with(r#"{"event":"result","id":"size","text":"67108864"}
 {"event":"done","id":"size","status":"ok"}
+{"event":"result","id":"copy","text":"67108864"}
+{"event":"done","id":"copy","status":"ok"}
+{"event":"error","id":"more","ename":"RequestError","evalue":"saved texts exceed 64 MiB","traceback":[]}
+{"event":"done","id":"more","status":"error"}
+{"event":"result","id":"empty","text":"0"}
+{"event":"done","id":"empty","status":"ok"}
+{"event":"result","id":"again","text":"67108864"}
+{"event":"done","id":"again","status":"ok"}
 "#)
         }
     }

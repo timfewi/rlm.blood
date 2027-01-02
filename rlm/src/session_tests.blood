@@ -22,7 +22,8 @@ priv service Jobs {
 /// with a second argument. It computes 3 ms before each report, and the host takes an
 /// hour for an answer. The cell `later` puts its questions first and then takes the answers in
 /// their order, or that to the number of its second argument each time. `patient` does the same
-/// and goes on after a refusal. The cell `dying` ends during its first question, or while it
+/// and goes on after a refusal. The cell `long` returns a text in as many full parts as its
+/// argument says and one more byte. The cell `dying` ends during its first question, or while it
 /// waits after as many questions as its argument says. The cell `slow` returns
 /// once the input has ended or is held back, `endless` never does. `busy` puts one
 /// question first and then is `endless`.
@@ -65,7 +66,7 @@ priv layer Example: Engine, Jobs needs { std.sys.Clock.TestControl } {
         let step: Result<Step, Error> = std.sync.Shared.with_mutex(state) { mut script =>
             let step = try script.step()
             script.is_waiting = step is .Ok(.Asked { .. }) || step is .Ok(.Awaits { .. })
-            if step is .Ok(.Posted { .. }) { script.posted += 1 }
+            if step is .Ok(.Posted { .. }) || step is .Ok(.Part(_)) { script.posted += 1 }
             step
         }
         step?
@@ -108,6 +109,9 @@ priv fn Script.step(script: Script) -> Step fails { Error } {
         if script.answers.len() == script.args[0] { return .Returned(.Text(std.bytes.of_str(std.text.join(script.answers, "|")))) }
         let question = if script.code == "ask" && script.args.len() > 1 { "" } else { "question ${script.answers.len() + 1}" }
         return .Asked { question, text: std.text.from_utf8_slice(script.context) ?? "", takes_refusal: script.code == "careful" }
+    }
+    if script.code == "long" {
+        return if script.posted < script.args[0] { .Part(std.bytes.of_str("x".repeat(MAX_TEXT))) } else { .Returned(.Text([121])) }
     }
     if script.code == "later" || script.code == "patient" {
         if script.posted < script.args[0] { return .Posted { question: "question ${script.posted + 1}", text: "" } }
@@ -385,7 +389,7 @@ test "a snapshot holds up to 256 values and never a path" {
     assert output.contains(r#""id":"none","status":"ok","values":{}}"#)
 }
 
-test "a text result reaches the host but cannot be saved or folded" {
+test "a text result reaches the host or is saved but cannot be folded" {
     let output = exchange("""
         {"type":"context","id":"a","text":"✓ \\"x\\""}
         {"type":"execute","id":"b","code":"text"}
@@ -395,10 +399,128 @@ test "a text result reaches the host but cannot be saved or folded" {
         {"type":"list_names","id":"f"}
         """)?
     assert output.contains(r#"{"event":"result","id":"b","text":"✓ \"x\""}"#)
-    assert output.contains("only a u64 result can be saved")
+    assert output.contains(r#"{"event":"result","id":"c","text":"7"}"#)
     assert output.contains("a fold must return u64")
     assert output.contains("not valid UTF-8")
-    assert output.contains(r#""names":[]"#)
+    assert output.contains(r#""names":[],"texts":{"n":7}}"#)
+}
+
+test "a cell, a slice and a child can read a saved text" {
+    let output = exchange("""
+        {"type":"context","id":"a","text":"first ✓"}
+        {"type":"execute","id":"b","code":"text","save":"old"}
+        {"type":"context","id":"c","text":"new"}
+        {"type":"execute","id":"d","code":"length","from":"old","save":"n"}
+        {"type":"slice","id":"e","from":"old","start":0,"end":"n"}
+        {"type":"execute","id":"f","code":"length"}
+        {"type":"execute","id":"g","code":"identity","args":[0],"chunk":3,"from":"old"}
+        {"type":"spawn","id":"h","from":"old","name":"reader","question":"Which?","start":0,"end":5}
+        {"type":"host_reply","id":"host-1","data":{"status":"ok","result":{}}}
+        {"type":"snapshot","id":"i"}
+        """)?
+    for (id, text) in [("b", "9"), ("d", "9"), ("e", "first ✓"), ("f", "3")] {
+        assert output.contains("{\"event\":\"result\",\"id\":\"$id\",\"text\":\"$text\"}")
+    }
+    assert events_of(output, "g") == ["result", "done"]
+    assert output.contains(r#""prompt":"Which?\n\nfirst""#)
+    assert output.contains(r#""id":"i","status":"ok","values":{"n":"9"}}"#)
+}
+
+test "a cell with several faults reports the same one as before" {
+    let name = "n".repeat(MAX_NAME + 1)
+    let output = exchange("""
+        {"type":"execute","id":"a","code":"${"x".repeat(MAX_SOURCE + 1)}","save":"$name"}
+        {"type":"execute","id":"b","code":"length","save":"$name","timeout_ms":0}
+        {"type":"execute","id":"c","code":"length","save":"$name","from":"none"}
+        """)?
+    assert output.contains(r#""id":"a","ename":"RequestError","evalue":"source exceeds 64 KiB""#)
+    for id in ["b", "c"] { assert output.contains("\"id\":\"$id\",\"ename\":\"RequestError\",\"evalue\":\"$NAME_RANGE\"") }
+}
+
+test "an interrupt between the pieces of a text keeps the saved one" {
+    let input = """
+        {"type":"context","id":"a","name":"all","text":"kept"}
+        {"type":"execute","id":"b","code":"long","args":[1000],"save":"all"}
+        {"type":"interrupt","id":"b"}
+        {"type":"slice","id":"c","from":"all","start":0,"end":4}
+        """
+    let output = provide { std.sys.Clock.Test, Example, Chatty, std.sys.Stdio.Capture, Paced } { talk(input)? }
+    assert events_of(output, "b") == ["error", "done"] && output.contains("cell stopped")
+    assert output.contains(r#"{"event":"result","id":"c","text":"kept"}"#)
+}
+
+test "an empty range may split a character of the context but not of a saved text" {
+    let output = exchange("""
+        {"type":"context","id":"a","text":"é"}
+        {"type":"context","id":"b","name":"old","text":"é"}
+        {"type":"slice","id":"c","start":1,"end":1}
+        {"type":"spawn","id":"d","name":"reader","question":"Which?","start":1,"end":1}
+        {"type":"host_reply","id":"host-1","data":{"status":"ok","result":{"name":"reader"}}}
+        {"type":"slice","id":"e","from":"old","start":1,"end":1}
+        {"type":"spawn","id":"f","from":"old","name":"reader","question":"Which?","start":1,"end":1}
+        {"type":"slice","id":"g","from":"old","start":2,"end":2}
+        {"type":"slice","id":"h","from":"old","start":0,"end":1}
+        """)?
+    for id in ["c", "g"] { assert output.contains("{\"event\":\"result\",\"id\":\"$id\",\"text\":\"\"}") }
+    assert output.contains(r#""id":"d","status":"ok""#)
+    for id in ["e", "f", "h"] { assert output.contains("\"id\":\"$id\",\"ename\":\"RequestError\",\"evalue\":\"range splits a UTF-8 character\"") }
+}
+
+test "a name belongs to a number or a text" {
+    let output = exchange("""
+        {"type":"context","id":"a","name":"x","text":"one"}
+        {"type":"context","id":"b","name":"x","text":" two","append":true}
+        {"type":"execute","id":"c","code":"identity","args":["x"]}
+        {"type":"restore","id":"d","values":{"x":"1"}}
+        {"type":"list_names","id":"e"}
+        {"type":"execute","id":"f","code":"identity","args":[5],"save":"x"}
+        {"type":"slice","id":"g","from":"x","start":0,"end":1}
+        {"type":"list_names","id":"h"}
+        {"type":"context","id":"i","name":"x","text":"three","append":true}
+        {"type":"list_names","id":"j"}
+        {"type":"context","id":"k","name":"","text":"none"}
+        """)?
+    assert output.contains(r#"{"event":"result","id":"b","text":"7"}"#)
+    assert output.contains("a saved text is no number, read it with from")
+    assert output.contains("a saved text has this name")
+    assert output.contains(r#""id":"e","status":"ok","names":[],"texts":{"x":7}}"#)
+    assert output.contains(r#""id":"g","ename":"RequestError","evalue":"unknown text""#)
+    assert output.contains(r#""id":"h","status":"ok","names":["x"]}"#)
+    assert output.contains(r#""id":"j","status":"ok","names":[],"texts":{"x":5}}"#)
+    assert events_of(output, "k") == ["error", "done"]
+}
+
+test "only a saved result can be longer than 64 KiB" {
+    let output = exchange("""
+        {"type":"execute","id":"a","code":"long","args":[3],"save":"all"}
+        {"type":"execute","id":"b","code":"length","from":"all"}
+        {"type":"slice","id":"c","from":"all","start":196607,"end":196609}
+        {"type":"execute","id":"d","code":"long","args":[1]}
+        {"type":"execute","id":"e","code":"long","args":[2]}
+        {"type":"execute","id":"f","code":"long","args":[0]}
+        """)?
+    for id in ["a", "b"] { assert output.contains("{\"event\":\"result\",\"id\":\"$id\",\"text\":\"196609\"}") }
+    assert output.contains(r#"{"event":"result","id":"c","text":"xy"}"#)
+    for id in ["d", "e"] { assert events_of(output, id) == ["error", "done"] }
+    assert output.contains(r#"{"event":"result","id":"f","text":"y"}"#)
+}
+
+test "saved texts share 64 MiB and 256 names with the numbers" {
+    let session = Session.new()
+    let half = "x".repeat(MAX_SAVED / 2)
+    assert session.put_named("a", half, false)? == MAX_SAVED / 2
+    assert session.put_named("b", half, false)? == MAX_SAVED / 2
+    assert (try session.put_named("c", "x", false)).is_err()
+    assert (try session.put_named("b", "x", true)).is_err()
+    assert session.room_for("b") == MAX_SAVED / 2 && session.room_for("c") == 0
+    assert session.put_named("b", "y", false)? == 1
+    assert session.put_named("b", "z", true)? == 2
+    assert session.excerpt(0, 2, .Some("b"))? == "yz"
+    for i in 2..MAX_VALUES { let _ = session.put_named("n$i", "", false)? }
+    assert (try session.put_named("more", "", false)).is_err()
+    let restored: Option<()> = try session.restore(std.json.Cursor.new(r#"{"more":"1"}"#))
+    assert restored.is_none()
+    assert session.put_named("n2", "x", false)? == 1
 }
 
 test "a text result is limited to 64 KiB" {

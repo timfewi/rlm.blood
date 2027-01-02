@@ -2,8 +2,8 @@ namespace rlm_kernel
 
 const WORK_LIMIT: u64 = 500_000_000_000
 /// The version in package.blood.
-const VERSION: str = "0.1.12"
-const FEATURES: [str; 7] = ["ask", "try_ask", "ask_later", "lists", "texts", "structs", "enums"]
+const VERSION: str = "0.1.13"
+const FEATURES: [str; 8] = ["ask", "try_ask", "ask_later", "saved_texts", "lists", "texts", "structs", "enums"]
 
 priv fn release(move loaded: jit_blood.Loaded) needs { jit_blood.Memory } fails { rlm.Error } {
     jit_blood.release(move loaded) catch {
@@ -97,7 +97,9 @@ priv fn evaluate(channel: i32, cell: rlm.Cell, context: [u8]) -> rlm.Output need
             .OutOfMemory => fail rlm.Error { kind: "MemoryError", message: "the lists or texts of the cell need more than 64 MiB" }
         }
         if is_text {
-            if report.text().len() > rlm.MAX_TEXT { fail rlm.invalid("text result exceeds 64 KiB") }
+            if report.text().len() > cell.text_limit {
+                fail rlm.invalid(if cell.is_saved { rlm.SAVED_RANGE } else { "text result exceeds 64 KiB" })
+            }
             return .Text(jit_blood.Report.into_text(move report))
         }
         if end == context.len() { return .Number(result) }

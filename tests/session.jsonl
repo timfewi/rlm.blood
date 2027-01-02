@@ -21,7 +21,7 @@
 {"type":"context","id":"lines-2","text":"✓ one\ntwo\n"}
 {"type":"execute","id":"first","code":"fn main(ctx: [u8]) -> [u8] { ctx[0..ctx.find_byte(0, ctx.len(), 10)] }"}
 {"type":"execute","id":"split","code":"fn main(ctx: [u8]) -> [u8] { ctx[0..1] }"}
-{"type":"execute","id":"saved","code":"fn main(ctx: [u8]) -> [u8] { ctx[0..ctx.find_byte(0, ctx.len(), 10)] }","save":"start"}
+{"type":"execute","id":"saved","code":"fn main(ctx: [u8]) -> [u8] { ctx[0..ctx.find_byte(0, ctx.len(), 10)] }","save":"first"}
 {"type":"execute","id":"folded","code":"fn main(ctx: [u8], n: u64) -> [u8] { ctx }","args":[0],"chunk":4}
 {"type":"execute","id":"bool","code":"fn main() -> bool { true }"}
 {"type":"context","id":"log-2","text":"ok\nERR disk\nERR ✓\n"}
@@ -62,4 +62,9 @@
 {"type":"host_reply","id":"host-12","data":{"status":"ok","result":"yes"}}
 {"type":"host_reply","id":"host-13","data":{"status":"ok","result":"no"}}
 {"type":"host_reply","id":"host-11","data":{"status":"ok","result":"no"}}
+{"type":"execute","id":"errors-only","code":"fn main(ctx: [u8]) -> str {\n    let found = \"\"\n    let pos: u64 = 0\n    while pos < ctx.len() {\n        let end = ctx.find_byte(pos, ctx.len(), 10)\n        let line: [u8] = ctx[pos..end]\n        if line.starts_with(b\"ERR\") {\n            let shown = line.to_str() ?? \"not UTF-8\"\n            found.push(\"$shown\\n\")\n        }\n        pos = end + 1\n    }\n    found\n}","save":"failures"}
+{"type":"execute","id":"from-saved","from":"failures","code":"fn main(ctx: [u8]) -> u64 { ctx.count_byte(10) }"}
+{"type":"slice","id":"saved-part","from":"failures","start":0,"end":8}
+{"type":"context","id":"notes","name":"notes","text":"checked"}
+{"type":"list_names","id":"all-names"}
 {"type":"shutdown"}

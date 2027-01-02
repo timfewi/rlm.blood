@@ -97,7 +97,7 @@ per line on stdin. The kernel writes events to stdout.
 
 The first cell counts the two bytes equal to `E`. The second returns `4`.
 Each cell needs a `main` function returning `u64`, `[u8]` or `str`. Numbers in `args` are
-literal arguments. Strings refer to previously saved integers. An optional
+literal arguments. Strings refer to previously saved numbers. An optional
 `[u8]` parameter receives the context without consuming an argument.
 
 A positive `chunk` size compiles the function once and runs it over consecutive
@@ -107,8 +107,9 @@ Chunks may split characters or lines. Use a whole-context scan for patterns
 that span boundaries. Only a successful final result updates `save`.
 
 A `[u8]` or `str` result arrives as the `text` of the `result` event. It must be
-valid UTF-8 of at most 64 KiB and cannot be saved or used with `chunk`. For
-example, this cell returns the first line.
+valid UTF-8 of at most 64 KiB and cannot be used with `chunk`. With `save` it
+[stays in the kernel](#save-a-text-for-later-cells) instead. For example, this cell
+returns the first line.
 
 ```jsonl
 {"type":"execute","id":"first","code":"fn main(ctx: [u8]) -> [u8] { ctx[0..ctx.find_byte(0, ctx.len(), 10)] }"}
@@ -276,13 +277,49 @@ of each line. `main` cannot return one. All lists of a cell share 64 MiB, and a 
 that needs more ends with the error `MemoryError`. Both errors keep the context and
 all saved values.
 
+### Save a text for later cells
+
+With `save`, a `[u8]` or `str` result stays in the kernel under a name and can be as long
+as 64 MiB. The `result` event then holds its size in bytes. A later cell reads it with
+`from` as its `[u8]` parameter in place of the context, so a large document needs to be
+filtered only once. This cell keeps the lines that begin with `ERR`.
+
+```blood
+fn main(ctx: [u8]) -> str {
+    let found = ""
+    let pos: u64 = 0
+    while pos < ctx.len() {
+        let end = ctx.find_byte(pos, ctx.len(), 10)
+        let line: [u8] = ctx[pos..end]
+        if line.starts_with(b"ERR") {
+            let shown = line.to_str() ?? "not UTF-8"
+            found.push("$shown\n")
+        }
+        pos = end + 1
+    }
+    found
+}
+```
+
+Sent with `"save":"failures"`, its result is used like this.
+
+```jsonl
+{"type":"execute","id":"from-saved","from":"failures","code":"fn main(ctx: [u8]) -> u64 { ctx.count_byte(10) }"}
+{"type":"slice","id":"saved-part","from":"failures","start":0,"end":8}
+```
+
+`spawn` takes `from` as well. The host can save a text of its own with a `name` on
+`context`, for example the answers of earlier cells. A name belongs to a number or a text,
+and a new result replaces the old one of either kind. A cell that fails changes nothing.
+Saved texts survive a new context. The snapshot has only the numbers.
+
 ## Protocol
 
 The kernel starts with this handshake. `features` lists what its cells can do, so a host
 can choose its instructions for the model without knowing the build.
 
 ```jsonl
-{"event":"ready","protocol":3,"language":"blood","version":"0.1.12","features":["ask","try_ask","ask_later","lists","texts","structs","enums"]}
+{"event":"ready","protocol":3,"language":"blood","version":"0.1.13","features":["ask","try_ask","ask_later","saved_texts","lists","texts","structs","enums"]}
 ```
 
 Kernels before 0.1.12 send neither `version` nor `features`. A host should ignore fields
@@ -301,12 +338,12 @@ request that is still pending then ends with an error and its own `done`.
 
 | Request | Fields and behavior |
 | --- | --- |
-| `context` | `text` replaces the context. Set `append` to true to extend it. Returns the byte count. Saved integers survive replacement. |
-| `slice` | `start` inclusive and `end` exclusive, each a byte offset or a saved name. Both must fall on UTF-8 boundaries. |
-| `execute` | `code` and optional `args`, `chunk`, `save`, `fuel`, `timeout_ms`, `parallel`. A compile error, trap or time limit leaves the session usable. The cell can [ask the host](#ask-from-inside-a-cell), and `parallel` sets how many questions the host takes at a time. |
-| `list_names` | Returns saved names on the `done` event. |
-| `snapshot` | Returns all saved integers as `values` on the `done` event. |
-| `restore` | `values` from a snapshot replaces all saved integers. Returns their names on the `done` event. |
+| `context` | `text` replaces the context. Set `append` to true to extend it. Returns the byte count. All saved values survive replacement. With `name`, this [saves a text](#save-a-text-for-later-cells) instead and leaves the context as it is. |
+| `slice` | `start` inclusive and `end` exclusive, each a byte offset or the name of a saved number. Both must fall on UTF-8 boundaries, except for an empty range of the context. `from` names a saved text to read instead of the context. |
+| `execute` | `code` and optional `args`, `chunk`, `save`, `from`, `fuel`, `timeout_ms`, `parallel`. A compile error, trap or time limit leaves the session usable. The cell can [ask the host](#ask-from-inside-a-cell), and `parallel` sets how many questions the host takes at a time. |
+| `list_names` | Returns the `names` of the saved numbers on the `done` event and, if there are any, the saved `texts` with their sizes. |
+| `snapshot` | Returns all saved numbers as `values` on the `done` event. |
+| `restore` | `values` from a snapshot replaces all saved numbers. Returns their names on the `done` event. |
 | `spawn` | `name`, `question`, `start`, `end`. Sends the question and excerpt to the host as `rlm.run`. |
 | `collect` | `target` selects a child. Sends a nonblocking `rlm.collect` request. |
 | `host_reply` | Echo the `host_request` ID with `data.status` and, on success, `data.result`. Stale IDs are ignored. |
@@ -435,9 +472,10 @@ The kernel has no provider, shell or Python imports, and it never writes to disk
 
 ### Continue a session later
 
-A session consists of the context and the saved integers. The host already has
-the context, so it only needs the integers to continue in a new kernel, for
-example after a restart.
+A session consists of the context and the saved values. The host already has
+the context, so it only needs the numbers to continue in a new kernel, for
+example after a restart. Saved texts are not part of a snapshot. Run their cells
+again, or read a text in parts with `slice` and send it back with `context` and its `name`.
 
 ```jsonl
 {"type":"snapshot","id":"store"}
@@ -452,9 +490,9 @@ with `context` and send the values back.
 {"event":"done","id":"resume","status":"ok","names":["errors","start"]}
 ```
 
-`restore` replaces all saved integers. If one name or value is invalid, it
-changes nothing. The values are decimal text, because many JSON libraries round
-large numbers. The kernel cannot tell whether the document is still the same.
+`restore` replaces all saved numbers. If one name or value is invalid or a saved
+text has the name, it changes nothing. The values are decimal text, because many
+JSON libraries round large numbers. The kernel cannot tell whether the document is still the same.
 Saved byte offsets are wrong if it has changed.
 
 Unlike Prime's requests of the same name, these take no `path`. The kernel has
@@ -466,7 +504,8 @@ no access to files, so it refuses one.
 | --- | --- |
 | Frame / accumulated context | 1 MiB / 64 MiB |
 | Source / excerpt / text result | 64 KiB / 4 KiB / 64 KiB |
-| Saved integers / name | 256 / 64 bytes |
+| Saved numbers and texts / name | 256 together / 64 bytes |
+| Saved texts | 64 MiB together |
 | Chunks / arguments | 4,096 / 64 per cell |
 | Native stack limit / call depth | 8 MiB / 128 |
 | Fuel | Up to 20 billion per cell, further capped so that a cell executes about 500 billion bytes of machine code at most. Each entry consumes one unit, including each chunk. So do 256 bytes of a text that the cell builds, returns or gets as an answer. |
