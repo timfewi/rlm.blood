@@ -162,6 +162,9 @@ replies or the wait is cancelled.
   [example](../../../README.md#collect-values-in-a-list). `main` cannot take or return a
   list. All lists of a cell share 64 MiB, and a cell that needs more ends with
   `MemoryError`. Like `CellError`, this keeps the context and all saved values.
+- A `Map<str, u64>` counts or finds texts, also thousands of them:
+  `m.insert(t.clone(), (m.get(t) ?? 0) + 1)` and `for (t, n) in m.entries()`. See the
+  [example](../../../README.md#count-with-a-map). There are no maps of other types.
 - To stop a cell, send `{"type":"interrupt","id":"ID"}` with the ID of its
   `execute`, or set `timeout_ms` (1 to 3,600,000) on the `execute` beforehand.
   Either way the context and saved values stay. Time spent waiting for an
