@@ -63,9 +63,15 @@ priv fn result(id: str, text: str) -> str {
 }
 
 priv fn error_event(id: Option<str>, kind: str, message: str) -> str {
+    failure(id, Error { kind: kind.clone(), message: message.clone() })
+}
+
+/// The event for an error. It names the place in the code if there is one.
+priv fn failure(id: Option<str>, error: Error) -> str {
     let key = if id is .Some(value) { quote(value) } else { "null" }
     let tail = if id is .Some(value) { done(value, "error") } else { "" }
-    "{\"event\":\"error\",\"id\":$key,\"ename\":${quote(kind)},\"evalue\":${quote(message)},\"traceback\":[]}\n$tail"
+    let at = if error.place is .Some(place) { ",\"line\":${place.line},\"column\":${place.column}" } else { "" }
+    "{\"event\":\"error\",\"id\":$key,\"ename\":${quote(error.kind)},\"evalue\":${quote(error.message)},\"traceback\":[]$at}\n$tail"
 }
 
 priv fn malformed() -> str {
@@ -124,9 +130,9 @@ priv fn Kernel.start(mut k: Kernel, id: str, request: std.json.Cursor) needs { E
     cell.parts = parts.len()
     let rest = std.VecDeque.new<Job>()
     start_all(cell, text, parts, since, if split > 1 { left } else { .None }, mut rest) catch {
-        Error { kind, message } => {
+        error => {
             stop_all(mut rest)
-            fail Error { kind, message }
+            fail error
         }
     }
     let .Some(job) = rest.pop_front() else { return }
@@ -170,7 +176,7 @@ priv fn Kernel.compute(mut k: Kernel, mut inbox: Inbox) -> str needs { Engine, s
     cell.charge()
     let is_last = cell.left == .Some(0)
     let wake = Engine.wait(cell.job, cell.left, has_room(inbox, cell.questions.sent.len())) catch {
-        Error { kind, message } => return ended(cell, kind, message)
+        error => return failed(cell, error)
     }
     cell.charge()
     let has_report = wake is .Report || wake is .Both
@@ -201,9 +207,13 @@ priv fn Kernel.is_computing(k: Kernel) -> bool { k.cell is .Some(cell) && cell.a
 
 /// Stop a cell that did not return.
 priv fn ended(move cell: Running, kind: str, message: str) -> str needs { Engine } {
+    failed(move cell, Error { kind: kind.clone(), message: message.clone() })
+}
+
+priv fn failed(move cell: Running, error: Error) -> str needs { Engine } {
     Engine.stop(cell.job)
     stop_all(mut cell.rest)
-    error_event(.Some(cell.id.clone()), kind, message)
+    failure(.Some(cell.id.clone()), error)
 }
 
 /// Add a text to the result behind what is there.
@@ -227,18 +237,18 @@ priv fn Running.add(mut cell: Running, output: Output) fails { Error } {
 
 /// Take the report of a cell that has returned, failed or has something for the host.
 priv fn Kernel.advance(mut k: Kernel, move cell: Running) -> str needs { Engine, std.sys.Clock } {
-    let step = Engine.next(cell.job) catch { Error { kind, message } => return ended(cell, kind, message) }
+    let step = Engine.next(cell.job) catch { error => return failed(cell, error) }
     let asks = step is .Asked { .. } || step is .Posted { .. } || step is .Awaits { .. }
     if asks && cell.is_split { return ended(cell, "RequestError", "a cell with split cannot ask the host") }
     match step {
         .Asked { question, text, takes_refusal } => {
-            add_question(mut cell.questions, DIRECT, move question, move text) catch { Error { kind, message } => return ended(cell, kind, message) }
+            add_question(mut cell.questions, DIRECT, move question, move text) catch { error => return failed(cell, error) }
             cell.awaited = .Some(Awaited { number: DIRECT, takes_refusal })
             k.proceed(move cell)
         }
         .Posted { question, text } => {
             let number = cell.questions.posted
-            add_question(mut cell.questions, number, move question, move text) catch { Error { kind, message } => return ended(cell, kind, message) }
+            add_question(mut cell.questions, number, move question, move text) catch { error => return failed(cell, error) }
             cell.questions.posted += 1
             k.proceed(move cell)
         }
@@ -248,12 +258,12 @@ priv fn Kernel.advance(mut k: Kernel, move cell: Running) -> str needs { Engine,
             k.proceed(move cell)
         }
         .Part(piece) => {
-            cell.add_text(piece) catch { Error { kind, message } => return ended(cell, kind, message) }
+            cell.add_text(piece) catch { error => return failed(cell, error) }
             k.cell = .Some(move cell)
             ""
         }
         .Returned(last) => {
-            cell.add(last) catch { Error { kind, message } => return ended(cell, kind, message) }
+            cell.add(last) catch { error => return failed(cell, error) }
             if cell.rest.pop_front() is .Some(job) {
                 Engine.stop(cell.job)
                 cell.job = job
@@ -264,7 +274,7 @@ priv fn Kernel.advance(mut k: Kernel, move cell: Running) -> str needs { Engine,
                 Output.Text(std.bytes.Bytes.into_vec(std.mem.replace(mut cell.text, std.bytes.Bytes.new())))
             } else { Output.Number(cell.sum) }
             let text = finish(mut k.session, move output, cell.chunk, cell.save) catch {
-                Error { kind, message } => return ended(cell, kind, message)
+                error => return failed(cell, error)
             }
             Engine.stop(cell.job)
             result(cell.id, text)
@@ -290,7 +300,7 @@ priv fn Kernel.proceed(mut k: Kernel, move cell: Running) -> str needs { Engine,
             .Ok(text) => try Engine.answer(cell.job, std.bytes.of_str(text))
             .Err(_) => try Engine.refuse(cell.job)
         }
-        if passed is .Err(error) { return ended(cell, error.kind, error.message) }
+        if passed is .Err(error) { return failed(cell, error) }
         cell.since = std.sys.Clock.now()
     }
     let requests = ""
@@ -450,7 +460,7 @@ priv fn Kernel.dispatch(mut k: Kernel, bytes: [u8]) -> Option<str> needs { Engin
     }
     let output = k.handle(id, op, request) catch {
         std.json.Bad { .. } => error_event(.Some(id.clone()), "ProtocolError", "missing or invalid field")
-        Error { kind, message } => error_event(.Some(id.clone()), kind, message)
+        Error { kind, message, place } => failure(.Some(id.clone()), Error { kind, message, place })
     }
     .Some(move output)
 }

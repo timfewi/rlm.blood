@@ -22,10 +22,15 @@ pub const MAX_PARALLEL: u64 = 64
 /// Questions of a cell whose answers it has not taken yet.
 pub const MAX_OPEN: u64 = 1024
 
+/// Where an expression starts in the code of a cell, both counted from 1 and the column in bytes.
+@derive(Copy, Eq, Show)
+pub struct Place { pub line: u64, pub column: u64 }
+
 @derive(Show)
 pub struct Error {
     pub kind: str
     pub message: str
+    pub place: Option<Place> = .None
 }
 
 pub fn invalid(message: str) -> Error {

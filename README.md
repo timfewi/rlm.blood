@@ -264,10 +264,23 @@ fn main(ctx: [u8]) -> str {
 }
 ```
 
-A `match` needs an arm for each case, or `_` for the rest, and works for an enum or an
-`Option`, not for numbers or texts. `if line is .Time(ms)` tests for one case. Fields can
-have the same types as in a struct, and a text that should outlive a change of its enum
-needs `clone()`. `main` cannot take or return an enum, and an enum cannot be an error.
+A `match` needs an arm for each case, or `_` for the rest. `if line is .Time(ms)` tests for
+one case. Fields can have the same types as in a struct, and a text that should outlive a
+change of its enum needs `clone()`. `main` cannot take or return an enum, and an enum
+cannot be an error.
+
+Since 0.1.16 a `match` also compares a number, `bool` or text with fixed values or
+constants. `|` puts several of them into one arm.
+
+```blood
+fn weight(word: str) -> u64 {
+    match word {
+        "FATAL" => 10
+        "ERR" | "ERROR" => 3
+        _ => 0
+    }
+}
+```
 
 ### Handle errors inside a cell
 
@@ -366,7 +379,7 @@ The kernel starts with this handshake. `features` lists what its cells can do, s
 can choose its instructions for the model without knowing the build.
 
 ```jsonl
-{"event":"ready","protocol":3,"language":"blood","version":"0.1.15","features":["ask","try_ask","ask_later","saved_texts","split","lists","texts","structs","enums"]}
+{"event":"ready","protocol":3,"language":"blood","version":"0.1.16","features":["ask","try_ask","ask_later","saved_texts","split","lists","texts","structs","enums","match_values"]}
 ```
 
 Kernels before 0.1.12 send neither `version` nor `features`. A host should ignore fields
@@ -382,6 +395,14 @@ still computes.
 [Take a snapshot](#continue-a-session-later) first to continue later.
 `shutdown` and `interrupt` get no `done` of their own, even with an ID. A host
 request that is still pending then ends with an error and its own `done`.
+
+An error that has a place in the code of the cell also names its `line` and `column`.
+Both count from 1, the column in bytes. That is where the expression starts that trapped or
+needed too much memory, or what the compiler refused. For a function of `std` it is the call.
+
+```jsonl
+{"event":"error","id":"trap","ename":"Trap","evalue":"bounds_check","traceback":[],"line":1,"column":29}
+```
 
 | Request | Fields and behavior |
 | --- | --- |

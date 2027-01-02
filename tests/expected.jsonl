@@ -1,15 +1,15 @@
-{"event":"ready","protocol":3,"language":"blood","version":"0.1.15","features":["ask","try_ask","ask_later","saved_texts","split","lists","texts","structs","enums"]}
+{"event":"ready","protocol":3,"language":"blood","version":"0.1.16","features":["ask","try_ask","ask_later","saved_texts","split","lists","texts","structs","enums","match_values"]}
 {"event":"result","id":"load","text":"14"}
 {"event":"done","id":"load","status":"ok"}
 {"event":"result","id":"count","text":"2"}
 {"event":"done","id":"count","status":"ok"}
-{"event":"error","id":"trap","ename":"Trap","evalue":"bounds_check","traceback":[]}
+{"event":"error","id":"trap","ename":"Trap","evalue":"bounds_check","traceback":[],"line":1,"column":29}
 {"event":"done","id":"trap","status":"error"}
 {"event":"result","id":"double","text":"4"}
 {"event":"done","id":"double","status":"ok"}
-{"event":"error","id":"loop","ename":"Trap","evalue":"fuel_exhausted","traceback":[]}
+{"event":"error","id":"loop","ename":"Trap","evalue":"fuel_exhausted","traceback":[],"line":2,"column":5}
 {"event":"done","id":"loop","status":"error"}
-{"event":"error","id":"bad","ename":"SourceError","evalue":"1:9: expected a name","traceback":[]}
+{"event":"error","id":"bad","ename":"SourceError","evalue":"1:9: expected a name","traceback":[],"line":1,"column":9}
 {"event":"done","id":"bad","status":"error"}
 {"event":"error","id":"budget","ename":"Trap","evalue":"fuel_exhausted","traceback":[]}
 {"event":"done","id":"budget","status":"error"}
@@ -90,7 +90,7 @@
 {"event":"done","id":"slow","status":"ok"}
 {"event":"error","id":"failed","ename":"CellError","evalue":"std.Malformed { at: 0 }","traceback":[]}
 {"event":"done","id":"failed","status":"error"}
-{"event":"error","id":"crowded","ename":"MemoryError","evalue":"the lists or texts of the cell need more than 64 MiB","traceback":[]}
+{"event":"error","id":"crowded","ename":"MemoryError","evalue":"the lists or texts of the cell need more than 64 MiB","traceback":[],"line":3,"column":18}
 {"event":"done","id":"crowded","status":"error"}
 {"event":"result","id":"line","text":"ms=40"}
 {"event":"done","id":"line","status":"ok"}

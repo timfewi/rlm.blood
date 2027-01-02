@@ -150,7 +150,7 @@ replies or the wait is cancelled.
   `Vec`, and `main` cannot take or return a struct. See the
   [example](../../../README.md#group-values-in-a-struct).
 - An `enum` tells cases apart, each with fields of its own, and `match` needs an arm for
-  each case or `_`. It works for an enum or an `Option`, not for numbers or texts. See the
+  each case or `_`. It also compares a number, `bool` or text with fixed values. See the
   [example](../../../README.md#tell-cases-apart-with-an-enum).
 - Functions of a cell can return an `Option` of a number or `bool`, or fail with
   an error that the caller handles, for example with `??`. If `main` fails, the
@@ -172,9 +172,9 @@ replies or the wait is cancelled.
   hour, so set `timeout_ms`.
   Seccomp filters keep the kernel and its cells away from files, networks and
   other programs, but do not limit memory. The JIT certificate checker does not run.
-- On `error`, inspect `ename` and `evalue`. For an identified request, read
-  its `done` with status `error`. Correct a `SourceError` or narrow a scan
-  after a `Trap` and retry with a fresh ID. Previously saved values remain
+- On `error`, inspect `ename` and `evalue`, and `line` and `column` if they are there.
+  For an identified request, read its `done` with status `error`. Correct a `SourceError`
+  or narrow a scan after a `Trap` and retry with a fresh ID. Previously saved values remain
   usable. A framing error with `id:null` has no matching `done`.
 
 See the [resource limits](../../../README.md#limits) for sizing requests.

@@ -2,8 +2,8 @@ namespace rlm_kernel
 
 const WORK_LIMIT: u64 = 500_000_000_000
 /// The version in package.blood.
-const VERSION: str = "0.1.15"
-const FEATURES: [str; 9] = ["ask", "try_ask", "ask_later", "saved_texts", "split", "lists", "texts", "structs", "enums"]
+const VERSION: str = "0.1.16"
+const FEATURES: [str; 10] = ["ask", "try_ask", "ask_later", "saved_texts", "split", "lists", "texts", "structs", "enums", "match_values"]
 
 priv fn release(move loaded: jit_blood.Loaded) needs { jit_blood.Memory } fails { rlm.Error } {
     jit_blood.release(move loaded) catch {
@@ -61,6 +61,11 @@ priv fn describe(error: jit_blood.ErrorType, values: [u64]) -> str {
     "${error.name} { ${std.text.join(fields, ", ")} }"
 }
 
+priv fn place_of(report: jit_blood.Report) -> Option<rlm.Place> {
+    let .Some(position) = report.position() else { return .None }
+    .Some(rlm.Place { line: position.line, column: position.column })
+}
+
 /// Compile once, then carry the scalar and the remaining fuel across chunks.
 /// Each entry is free in the JIT so reserve one unit for it here.
 priv fn evaluate(channel: i32, cell: rlm.Cell, context: [u8]) -> rlm.Output needs { System, jit_blood.Memory, jit_blood.Code, std.Unsafe } fails { rlm.Error, jit_blood.SourceError, jit_blood.UnknownEntry, jit_blood.Unsupported, jit_blood.BadArguments, jit_blood.BadAnswer, std.os.Errno } {
@@ -93,8 +98,8 @@ priv fn evaluate(channel: i32, cell: rlm.Cell, context: [u8]) -> rlm.Output need
         let result = match report.outcome {
             .Returned(value) => value
             .Failed(error) => fail rlm.Error { kind: "CellError", message: describe(errors[error], report.fields()) }
-            .Trapped(trap) => fail rlm.Error { kind: "Trap", message: trap.name() }
-            .OutOfMemory => fail rlm.Error { kind: "MemoryError", message: "the lists or texts of the cell need more than 64 MiB" }
+            .Trapped(trap) => fail rlm.Error { kind: "Trap", message: trap.name(), place: place_of(report) }
+            .OutOfMemory => fail rlm.Error { kind: "MemoryError", message: "the lists or texts of the cell need more than 64 MiB", place: place_of(report) }
         }
         if is_text {
             if report.text().len() > cell.text_limit {
@@ -112,7 +117,7 @@ priv fn evaluate(channel: i32, cell: rlm.Cell, context: [u8]) -> rlm.Output need
 /// Run a cell and name its failure for the host.
 priv fn run(channel: i32, cell: rlm.Cell, context: [u8]) -> rlm.Output needs { System, jit_blood.Memory, jit_blood.Code, std.Unsafe } fails { rlm.Error } {
     evaluate(channel, cell, context) catch {
-        jit_blood.SourceError { line, column, message } => fail rlm.Error { kind: "SourceError", message: "$line:$column: $message" }
+        jit_blood.SourceError { line, column, message } => fail rlm.Error { kind: "SourceError", message: "$line:$column: $message", place: .Some(rlm.Place { line, column }) }
         jit_blood.UnknownEntry { .. } => fail rlm.invalid("missing main function")
         jit_blood.Unsupported { reason } => fail rlm.invalid(reason)
         jit_blood.BadArguments { reason } => fail rlm.invalid(reason)

@@ -1286,6 +1286,32 @@ test "a failed wait for the host ends the cell" {
     assert events_of(output, "a") == ["error", "done"]
 }
 
+/// An engine whose cells fail at a place in their code if they return another number than 0.
+priv layer Placed: Engine needs { Engine } {
+    fn next(job: Job) -> Step fails { Error } {
+        let step = Engine.next(job)?
+        if step is .Returned(.Number(0)) { return step }
+        fail Error { kind: "Trap", message: "bounds_check", place: .Some(Place { line: 2, column: 5 }) }
+    }
+    ..
+}
+
+test "an error names its place in the code if it has one" {
+    let input = """
+        {"type":"execute","id":"placed","code":"identity","args":[1]}
+        {"type":"execute","id":"after","code":"length"}
+        {"type":"execute","id":"refused","code":"refused"}
+        {"type":"execute","id":"empty"}
+
+        """
+    let output = provide { std.sys.Clock.Test, Example, Placed, std.sys.Stdio.Capture } { talk(input)? }
+    assert output.contains(r#"{"event":"error","id":"placed","ename":"Trap","evalue":"bounds_check","traceback":[],"line":2,"column":5}"#)
+    assert output.contains(r#"{"event":"result","id":"after","text":"0"}"#)
+    assert output.contains(r#"{"event":"error","id":"refused","ename":"RequestError","evalue":"cannot start","traceback":[]}"#)
+    assert output.contains(r#"{"event":"error","id":"empty","ename":"ProtocolError","evalue":"missing or invalid field","traceback":[]}"#)
+    assert events_of(output, "placed") == ["error", "done"]
+}
+
 /// Each write takes 2 ms, although the host has room for it.
 priv layer SlowWrite: std.sys.Stdio needs { std.sys.Stdio, std.sys.Clock.TestControl } {
     fn write_out(bytes: [u8]) fails { std.sys.IoError } {
