@@ -275,7 +275,7 @@ test "the confined kernel serves a session as before" {
 {"type":"execute","id":"after","code":"fn main(ctx: [u8]) -> u64 { ctx.len() }"}
 "#])?
             assert status == 0
-            // The output of version 0.1.2, which had no filters, behind the first line.
+            // The output of version 0.1.2, which had no filters, behind the first line and with the place of the trap.
             assert output.starts_with("{\"event\":\"ready\",\"protocol\":3,\"language\":\"blood\"")
             assert output[output.find("\n")? + 1..output.len()] == r#"{"event":"result","id":"text","text":"3"}
 {"event":"done","id":"text","status":"ok"}
@@ -284,7 +284,7 @@ test "the confined kernel serves a session as before" {
 {"event":"done","id":"ask","status":"ok"}
 {"event":"error","id":"endless","ename":"Timeout","evalue":"time limit reached","traceback":[]}
 {"event":"done","id":"endless","status":"error"}
-{"event":"error","id":"wrong","ename":"Trap","evalue":"bounds_check","traceback":[]}
+{"event":"error","id":"wrong","ename":"Trap","evalue":"bounds_check","traceback":[],"line":1,"column":29}
 {"event":"done","id":"wrong","status":"error"}
 {"event":"result","id":"after","text":"3"}
 {"event":"done","id":"after","status":"ok"}

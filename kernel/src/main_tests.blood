@@ -344,6 +344,32 @@ test "a match with one arm still runs its call" {
     }
 }
 
+test "a cell tells numbers and texts apart" {
+    provide { std.Unsafe } {
+        provide { System, jit_blood.Memory, jit_blood.Code } {
+            provide { Native } {
+                let code = """
+                    const LIMIT: u64 = 7
+                    fn weight(word: str) -> u64 {
+                        match word {
+                            "FATAL" => 10
+                            "ERR" | "ERROR" => 3
+                            _ => 0
+                        }
+                    }
+                    fn main(ctx: [u8], n: u64) -> u64 {
+                        let extra = match n { LIMIT => 100, 0 => 200, other => other }
+                        weight(ctx.to_str() ?? "") + extra
+                    }
+                    """
+                for (word, n, sum) in [("FATAL", 7u64, "110"), ("ERR", 0, "203"), ("ERROR", 1, "4"), ("ERRO", 2, "2")] {
+                    assert outcome(code, [n], 999, 0, std.bytes.of_str(word))? == sum
+                }
+            }
+        }
+    }
+}
+
 test "a cell names the case that a match misses" {
     provide { std.Unsafe } {
         provide { System, jit_blood.Memory, jit_blood.Code } {
@@ -587,6 +613,46 @@ test "a cell can handle a question that is refused later" {
             }
         }
     }
+}
+
+priv fn place_in(outcome: Result<str, rlm.Error>, kind: str) -> Option<(u64, u64)> {
+    let .Err(error) = outcome else { return .None }
+    assert error.kind == kind
+    let .Some(place) = error.place else { return .None }
+    .Some((place.line, place.column))
+}
+
+test "an error tells where it happened in the code" {
+    provide { std.Unsafe } {
+        provide { System, jit_blood.Memory, jit_blood.Code } {
+            provide { Native } {
+                let context = std.bytes.of_str("aaaaab")
+                let strict = "fn check(byte: u8) -> u64 {\n    1 / (98 - byte.to_u64())\n}\nfn main(ctx: [u8], n: u64) -> u64 {\n    n + check(ctx[ctx.len() - 1])\n}"
+                assert place_in(try outcome(strict, [0], 99, 2, context), "Trap") == .Some((2, 5))
+                assert place_in(try outcome("fn main(ctx: [u8]) -> u64 {\n    // ✓\n    \"✓\".len() + ctx[9].to_u64()\n}", [], 99, 0, context), "Trap") == .Some((3, 19))
+                assert place_in(try outcome("fn main(ctx: [u8]) -> u64 {\n    let n = ctx[0].to_u64()\n    while true {}\n    n\n}", [], 99, 0, context), "Trap") == .Some((3, 5))
+                assert place_in(try outcome("fn main() -> u64 {\n    let all: Vec<u64> = []\n    while true { all.push(1) }\n    0\n}", [], rlm.MAX_FUEL, 0, context), "MemoryError") == .Some((3, 18))
+                assert place_in(try outcome("fn main() -> u64 {\n    nothing\n}", [], 99, 0, context), "SourceError") == .Some((2, 5))
+                let counted = try outcome("fn main(ctx: [u8], n: u64) -> u64 { n + ctx.len() }", [0], 2, 2, context)
+                assert is_out_of_fuel(counted) && place_in(counted, "Trap") is .None
+                let own = try outcome("struct Bad {}\nfn main() -> u64 fails { Bad } { fail Bad {} }", [], 99, 0, context)
+                assert own.is_err() && place_in(own, "CellError") is .None
+                let missing = try outcome("fn other() -> u64 { 1 }", [], 99, 0, context)
+                assert missing.is_err() && place_in(missing, "RequestError") is .None
+            }
+        }
+    }
+}
+
+test "a cell process cannot report a broken name or place" {
+    let plain = failure_of("Trap", "why")?
+    assert plain.kind == "Trap" && plain.message == "why" && plain.place is .None
+    let placed = failure_of("Trap 3 14", "why")?
+    assert placed.kind == "Trap" && placed.message == "why" && placed.place == .Some(rlm.Place { line: 3, column: 14 })
+    for head in ["Trap 3", "Trap 3 14 1", "Trap 3 x", "Trap  14", "Trap 3 14,\"id\":1", "Trap 18446744073709551616 1", "Trap 0 1", "Trap 1 0", "", " 3 14", " ", "Trap\t3\t14", "Trap\n", "Trap1", "Tr\"ap 3 14", "✓ 3 14"] {
+        assert (try failure_of(std.bytes.of_str(head), "why")) is .Err(error) && error.kind == "ProcessError"
+    }
+    assert (try failure_of([0xff], "why")) is .Err(error) && error.kind == "ProcessError"
 }
 
 test "the kernel names the version of its package" {

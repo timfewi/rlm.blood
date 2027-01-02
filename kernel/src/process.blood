@@ -45,6 +45,8 @@ const LATER: u8 = 'l'
 const WANTED: u8 = 'w'
 /// The same for a cell that takes a refusal.
 const TRIED: u8 = 'v'
+/// The first part is the name of the error, followed by the line and the column if it has a
+/// place in the code.
 const FAILURE: u8 = 'f'
 const ANSWER: u8 = 'a'
 const REFUSAL: u8 = 'r'
@@ -122,7 +124,10 @@ priv fn work(channel: i32, cell: rlm.Cell, context: [u8]) needs { System, jit_bl
             }
             put(channel, TEXT, "", bytes.view_of()[start..bytes.len()])?
         }
-        .Err(error) => put(channel, FAILURE, error.kind, error.message)?
+        .Err(error) => {
+            let at = if error.place is .Some(place) { " ${place.line} ${place.column}" } else { "" }
+            put(channel, FAILURE, "${error.kind}$at", error.message)?
+        }
     }
 }
 
@@ -196,6 +201,21 @@ priv fn wait_output(output: i32, watches_input: bool) -> rlm.Wake needs { System
 
 priv fn number_of(bytes: [u8]) -> u64 fails { rlm.Error } { std.num.parse_u64(text_of(bytes)?) ?? fail lost() }
 
+priv fn is_letter(byte: u8) -> bool { (byte >= 'a' && byte <= 'z') || (byte >= 'A' && byte <= 'Z') }
+
+/// The error in a `FAILURE` packet.
+priv fn failure_of(head: [u8], message: str) -> rlm.Error fails { rlm.Error } {
+    let words = std.text.split(text_of(head)?, " ")
+    let name = std.bytes.of_str(words[0])
+    if name.is_empty() { fail lost() }
+    for byte in name { if !is_letter(byte) { fail lost() } }
+    if words.len() == 1 { return rlm.Error { kind: words[0].clone(), message: message.clone() } }
+    if words.len() != 3 { fail lost() }
+    let place = rlm.Place { line: number_of(std.bytes.of_str(words[1]))?, column: number_of(std.bytes.of_str(words[2]))? }
+    if place.line == 0 || place.column == 0 { fail lost() }
+    rlm.Error { kind: words[0].clone(), message: message.clone(), place: .Some(place) }
+}
+
 /// Take the message in which the cell ends or has something for the host.
 priv fn next(job: rlm.Job) -> rlm.Step needs { System } fails { rlm.Error } {
     let Packet { kind, head, tail } = take(job.channel)?
@@ -205,7 +225,7 @@ priv fn next(job: rlm.Job) -> rlm.Step needs { System } fails { rlm.Error } {
     if kind == NUMBER { return .Returned(.Number(number_of(tail)?)) }
     if kind == PART { return .Part(move tail) }
     if kind == TEXT { return .Returned(.Text(move tail)) }
-    if kind == FAILURE { fail rlm.Error { kind: text_of(head)?, message: text_of(tail)? } }
+    if kind == FAILURE { fail failure_of(head, text_of(tail)?)? }
     fail lost()
 }
 
