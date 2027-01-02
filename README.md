@@ -313,13 +313,36 @@ Sent with `"save":"failures"`, its result is used like this.
 and a new result replaces the old one of either kind. A cell that fails changes nothing.
 Saved texts survive a new context. The snapshot has only the numbers.
 
+### Work on a large text with several cores
+
+With `split`, the kernel cuts the text into up to 16 parts of about the same size and runs
+the cell for all of them at the same time, each in a process of its own. A `split` of 1 is
+the same as none. `main` gets one part, which begins and ends with a whole line, and needs no
+change if it looks at each line by itself. The kernel adds up the numbers that the parts
+return, or joins their texts in order.
+
+```jsonl
+{"type":"execute","id":"lines","split":8,"code":"fn main(ctx: [u8]) -> u64 { ctx.count_byte(10) }"}
+```
+
+This pays off from about 1 MiB. Adding up a number from each line of 60 MiB took 0.64 s with
+one part and 0.14 s with eight on a computer with 16 threads. Offsets and line numbers count from
+the start of a part, so `split` does not suit a cell that returns one. Such a cell also cannot
+ask the host or use `chunk`. With `save`, the result of all parts
+[is saved](#save-a-text-for-later-cells) for the next cell, which can look at it as a whole.
+
+If one part fails, the cell fails. The kernel takes the results in the order of the parts, so
+the error of a later part shows only when those before it have ended, at the latest when
+their fuel is used up. Set `timeout_ms` to bound that by time. No further part is started
+once the limit is over.
+
 ## Protocol
 
 The kernel starts with this handshake. `features` lists what its cells can do, so a host
 can choose its instructions for the model without knowing the build.
 
 ```jsonl
-{"event":"ready","protocol":3,"language":"blood","version":"0.1.13","features":["ask","try_ask","ask_later","saved_texts","lists","texts","structs","enums"]}
+{"event":"ready","protocol":3,"language":"blood","version":"0.1.14","features":["ask","try_ask","ask_later","saved_texts","split","lists","texts","structs","enums"]}
 ```
 
 Kernels before 0.1.12 send neither `version` nor `features`. A host should ignore fields
@@ -340,7 +363,7 @@ request that is still pending then ends with an error and its own `done`.
 | --- | --- |
 | `context` | `text` replaces the context. Set `append` to true to extend it. Returns the byte count. All saved values survive replacement. With `name`, this [saves a text](#save-a-text-for-later-cells) instead and leaves the context as it is. |
 | `slice` | `start` inclusive and `end` exclusive, each a byte offset or the name of a saved number. Both must fall on UTF-8 boundaries, except for an empty range of the context. `from` names a saved text to read instead of the context. |
-| `execute` | `code` and optional `args`, `chunk`, `save`, `from`, `fuel`, `timeout_ms`, `parallel`. A compile error, trap or time limit leaves the session usable. The cell can [ask the host](#ask-from-inside-a-cell), and `parallel` sets how many questions the host takes at a time. |
+| `execute` | `code` and optional `args`, `chunk`, `save`, `from`, `split`, `fuel`, `timeout_ms`, `parallel`. A compile error, trap or time limit leaves the session usable. The cell can [ask the host](#ask-from-inside-a-cell), and `parallel` sets how many questions the host takes at a time. |
 | `list_names` | Returns the `names` of the saved numbers on the `done` event and, if there are any, the saved `texts` with their sizes. |
 | `snapshot` | Returns all saved numbers as `values` on the `done` event. |
 | `restore` | `values` from a snapshot replaces all saved numbers. Returns their names on the `done` event. |
@@ -507,6 +530,7 @@ no access to files, so it refuses one.
 | Saved numbers and texts / name | 256 together / 64 bytes |
 | Saved texts | 64 MiB together |
 | Chunks / arguments | 4,096 / 64 per cell |
+| Parts with `split` | 16, which share the fuel of the cell equally. All other limits of a cell hold for each part, but the result and the time limit for all together. |
 | Native stack limit / call depth | 8 MiB / 128 |
 | Fuel | Up to 20 billion per cell, further capped so that a cell executes about 500 billion bytes of machine code at most. Each entry consumes one unit, including each chunk. So do 256 bytes of a text that the cell builds, returns or gets as an answer. |
 | Question / text of `ask`, `try_ask` and `ask_later` | 2 KiB / 64 KiB |

@@ -67,6 +67,11 @@ is missing, use the end of the document. For `slice` and `spawn`, check that
   `spawn` to read it instead of the context. Filter a large document once this way.
   Use `context` with a `name` to save a text of your own. See the
   [example](../../../README.md#save-a-text-for-later-cells).
+- Above about 1 MiB, `"split":8` runs a cell for 8 parts of the text on several cores.
+  Each part has whole lines. Numbers are added up and texts joined in order. Use it
+  only if `main` looks at each line by itself and returns no offset or line number. Such
+  a cell cannot ask the host. See the
+  [example](../../../README.md#work-on-a-large-text-with-several-cores).
 - `{"type":"snapshot","id":"store"}` returns all saved numbers as `done.values`.
   In a new kernel, load the same document and send them back with
   `{"type":"restore","id":"resume","values":{"start":"4"}}`. This replaces all

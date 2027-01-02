@@ -12,6 +12,8 @@ pub const MAX_VALUES: u64 = 256
 /// Bytes of all saved texts together.
 pub const MAX_SAVED: u64 = 67_108_864
 pub const MAX_ID: u64 = 128
+/// Parts of a text that a cell works on at the same time.
+pub const MAX_SPLIT: u64 = 16
 pub const MAX_FUEL: u64 = 20_000_000_000
 pub const MAX_CHUNKS: u64 = 4096
 pub const MAX_TIMEOUT_MS: u64 = 3_600_000
@@ -50,6 +52,9 @@ pub struct Cell {
     pub text_limit: u64 = MAX_TEXT
     /// Whether the result stays in the session, so that `text_limit` is the room for it there.
     pub is_saved: bool = false
+    /// How many jobs run this cell at the same time. They share its fuel equally, also if the
+    /// engine allows less than `fuel`.
+    pub parts: u64 = 1
 }
 
 /// What `main` returned. Only numbers can be carried across chunks.
@@ -79,8 +84,8 @@ pub enum Step {
 @derive(Copy)
 pub enum Wake { Report, Input, Both, Nothing }
 
-/// Runs one cell at a time. The session calls `stop` once for every started cell, also for
-/// one that has returned or failed.
+/// Runs one cell at a time, which has a job for each part if its text is split. The session calls
+/// `stop` once for every started job, also for one that has returned or failed.
 pub service Engine {
     fn start(cell: Cell, context: [u8]) -> Job fails { Error }
     /// Wait until the cell has something to report, standard input is readable or the time in
@@ -241,6 +246,22 @@ priv fn admit(s: Session, cell: Cell, text: [u8], save: Option<str>) fails { Err
         }
     }
     if save is .Some(name) { s.check_name(name)? }
+}
+
+/// Cut a text into at most `count` parts of about the same size. Each one ends behind a line feed
+/// or with the text, so a long line can make it fewer.
+priv fn cut(text: [u8], count: u64) -> Vec<(u64, u64)> {
+    let parts: Vec<(u64, u64)> = []
+    let start: u64 = 0
+    for i in 1..count + 1 {
+        let target = text.len() * i / count
+        if target <= start { continue }
+        let end = std.num.min(std.bytes.find_byte(text, target - 1, text.len(), '\n') + 1, text.len())
+        parts.push((start, end))
+        start = end
+    }
+    if parts.is_empty() { parts.push((0, 0)) }
+    parts
 }
 
 /// Turn what `main` returned into the text of the result and save it if asked to.

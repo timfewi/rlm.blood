@@ -445,6 +445,39 @@ test "the confined kernel accepts the largest context and saves it" {
     }
 }
 
+test "a split cell leaves no process behind" {
+    provide { std.Unsafe } {
+        provide { System, Raw, jit_blood.Memory } {
+            let served = fork_served()?
+            if served.process == 0 {
+                let code = main()
+                let status: i32 = 0
+                let left = try System.waitpid(-1, mut status, NO_HANG)
+                let is_reaped = left is .Err(error) && error.code == std.os.ECHILD
+                System.leave(if is_reaped { code.to_i32() } else { 104 })
+            }
+            let code = r#""code":"fn main(ctx: [u8]) -> u64 {\n    if ctx[0] == 51 { let _ = ctx[ctx.len()] }\n    let n: u64 = 0\n    while ctx[0] != 49 { n += 1 }\n    n\n}","split":4"#
+            let (status, output) = converse(served, [
+                "{\"type\":\"context\",\"id\":\"text\",\"text\":\"1\\n1\\n1\\n1\\n\"}\n"
+                "{\"type\":\"execute\",\"id\":\"all\",$code}\n"
+                "{\"type\":\"context\",\"id\":\"text\",\"text\":\"1\\n2\\n2\\n2\\n\"}\n"
+                "{\"type\":\"execute\",\"id\":\"late\",$code,\"timeout_ms\":50}\n"
+                "{\"type\":\"execute\",\"id\":\"stopped\",$code}\n{\"type\":\"interrupt\",\"id\":\"stopped\"}\n"
+                "{\"type\":\"context\",\"id\":\"text\",\"text\":\"3\\n2\\n2\\n2\\n\"}\n"
+                "{\"type\":\"execute\",\"id\":\"trap\",$code}\n"
+                "{\"type\":\"context\",\"id\":\"text\",\"text\":\"2\\n2\\n2\\n3\\n\"}\n"
+                "{\"type\":\"execute\",\"id\":\"later\",$code,\"fuel\":4000000}\n"
+            ])?
+            assert status == 0
+            assert output.contains(r#"{"event":"result","id":"all","text":"0"}"#)
+            for (id, name) in [("late", "Timeout"), ("stopped", "Interrupted"), ("trap", "Trap\",\"evalue\":\"bounds_check"), ("later", "Trap\",\"evalue\":\"fuel_exhausted")] {
+                assert output.contains("{\"event\":\"error\",\"id\":\"$id\",\"ename\":\"$name\"")
+                assert output.split("{\"event\":\"done\",\"id\":\"$id\",\"status\":\"error\"}\n").len() == 2
+            }
+        }
+    }
+}
+
 test "a confined session still runs, asks and stops cells" {
     provide { std.Unsafe } {
         provide { System, jit_blood.Memory, jit_blood.Code } {

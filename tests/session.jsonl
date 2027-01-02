@@ -67,4 +67,6 @@
 {"type":"slice","id":"saved-part","from":"failures","start":0,"end":8}
 {"type":"context","id":"notes","name":"notes","text":"checked"}
 {"type":"list_names","id":"all-names"}
+{"type":"execute","id":"split-sum","split":3,"code":"fn main(ctx: [u8]) -> u64 { ctx.count_byte(10) }"}
+{"type":"execute","id":"split-text","split":3,"code":"fn main(ctx: [u8]) -> str {\n    let found = \"\"\n    let pos: u64 = 0\n    while pos < ctx.len() {\n        let end = ctx.find_byte(pos, ctx.len(), 10)\n        let line: [u8] = ctx[pos..end]\n        if line.starts_with(b\"ERR\") {\n            let shown = line.to_str() ?? \"not UTF-8\"\n            found.push(\"$shown\\n\")\n        }\n        pos = end + 1\n    }\n    found\n}"}
 {"type":"shutdown"}

@@ -1,4 +1,4 @@
-{"event":"ready","protocol":3,"language":"blood","version":"0.1.13","features":["ask","try_ask","ask_later","saved_texts","lists","texts","structs","enums"]}
+{"event":"ready","protocol":3,"language":"blood","version":"0.1.14","features":["ask","try_ask","ask_later","saved_texts","split","lists","texts","structs","enums"]}
 {"event":"result","id":"load","text":"14"}
 {"event":"done","id":"load","status":"ok"}
 {"event":"result","id":"count","text":"2"}
@@ -118,3 +118,7 @@
 {"event":"result","id":"notes","text":"7"}
 {"event":"done","id":"notes","status":"ok"}
 {"event":"done","id":"all-names","status":"ok","names":["stop"],"texts":{"first":7,"failures":17,"notes":7}}
+{"event":"result","id":"split-sum","text":"3"}
+{"event":"done","id":"split-sum","status":"ok"}
+{"event":"result","id":"split-text","text":"ERR disk\nERR ✓\n"}
+{"event":"done","id":"split-text","status":"ok"}

@@ -4,6 +4,8 @@ priv struct Script {
     code: str = ""
     args: Vec<u64> = []
     context: Vec<u8> = []
+    /// The texts of all jobs since none was open.
+    contexts: Vec<Vec<u8>> = []
     answers: Vec<str> = []
     posted: u64 = 0
     is_waiting: bool = false
@@ -24,23 +26,26 @@ priv service Jobs {
 /// their order, or that to the number of its second argument each time. `patient` does the same
 /// and goes on after a refusal. The cell `long` returns a text in as many full parts as its
 /// argument says and one more byte. The cell `dying` ends during its first question, or while it
-/// waits after as many questions as its argument says. The cell `slow` returns
+/// waits after as many questions as its argument says. `size` returns the length of its text in
+/// brackets, and `second` starts only once. The cell `slow` returns
 /// once the input has ended or is held back, `endless` never does. `busy` puts one
 /// question first and then is `endless`.
 priv layer Example: Engine, Jobs needs { std.sys.Clock.TestControl } {
     let state: std.sync.Shared<std.sync.Mutex<Script>> = std.sync.Shared.new_mutex<Script>(Script {})
     fn start(cell: Cell, context: [u8]) -> Job fails { Error } {
-        if cell.code == "refused" { fail invalid("cannot start") }
+        let is_second = std.sync.Shared.with_mutex(state) { mut script => script.open > 0 }
+        if cell.code == "refused" || cell.code == "second" && is_second { fail invalid("cannot start") }
         std.sync.Shared.with_mutex(state) { mut script =>
             script.code = cell.code.clone()
             script.args = cell.args.clone()
-            script.context = std.bytes.Bytes.into_vec(copy_of(context))
+            if script.open == 0 { script.contexts.clear() }
+            script.contexts.push(std.bytes.Bytes.into_vec(copy_of(context)))
             script.answers.clear()
             script.posted = 0
             script.is_waiting = false
             script.open += 1
         }
-        Job { process: 1, channel: 2 }
+        Job { process: 1, channel: std.sync.Shared.with_mutex(state) { mut script => script.contexts.len().to_i32() - 1 } }
     }
     fn wait(_job: Job, limit: Option<u64>, watches_input: bool) -> Wake fails { Error } {
         let is_waiting = std.sync.Shared.with_mutex(state) { mut script => script.is_waiting }
@@ -62,8 +67,9 @@ priv layer Example: Engine, Jobs needs { std.sys.Clock.TestControl } {
         std.sys.Clock.Test.advance(std.time.Duration { ns: std.num.min(nanoseconds, 1_000_000).to_i64() })
         .Nothing
     }
-    fn next(_job: Job) -> Step fails { Error } {
+    fn next(job: Job) -> Step fails { Error } {
         let step: Result<Step, Error> = std.sync.Shared.with_mutex(state) { mut script =>
+            script.context = script.contexts[job.channel.to_u64()].clone()
             let step = try script.step()
             script.is_waiting = step is .Ok(.Asked { .. }) || step is .Ok(.Awaits { .. })
             if step is .Ok(.Posted { .. }) || step is .Ok(.Part(_)) { script.posted += 1 }
@@ -98,6 +104,7 @@ priv layer Example: Engine, Jobs needs { std.sys.Clock.TestControl } {
 priv fn Script.step(script: Script) -> Step fails { Error } {
     if script.code == "length" || script.code == "slow" { return .Returned(.Number(script.context.len())) }
     if script.code == "identity" && script.args.len() == 1 { return .Returned(.Number(script.args[0])) }
+    if script.code == "size" { return .Returned(.Text(std.bytes.of_str("[${script.context.len()}]"))) }
     if script.code == "text" { return .Returned(.Text(script.context.clone())) }
     if script.code == "invalid" { return .Returned(.Text([255])) }
     if script.code == "dying" && script.args.len() > 0 {
@@ -503,6 +510,145 @@ test "only a saved result can be longer than 64 KiB" {
     assert output.contains(r#"{"event":"result","id":"c","text":"xy"}"#)
     for id in ["d", "e"] { assert events_of(output, id) == ["error", "done"] }
     assert output.contains(r#"{"event":"result","id":"f","text":"y"}"#)
+}
+
+test "a split cell works on whole lines and keeps their order" {
+    let whole = "one\ntwo ✓\n\nthree and more\nfour"
+    let output = exchange("""
+        {"type":"context","id":"a","text":${quote(whole)}}
+        {"type":"execute","id":"b","code":"text","split":3}
+        {"type":"execute","id":"c","code":"length","split":16,"save":"n"}
+        {"type":"execute","id":"d","code":"size","split":3}
+        {"type":"execute","id":"e","code":"size","split":16}
+        {"type":"execute","id":"f","code":"text","split":4,"save":"copy"}
+        {"type":"execute","id":"g","code":"size","split":2,"from":"copy"}
+        {"type":"context","id":"h","text":""}
+        {"type":"execute","id":"i","code":"size","split":8}
+        {"type":"context","id":"j","text":"one long line"}
+        {"type":"execute","id":"k","code":"size","split":8}
+        """)?
+    for (id, text) in [("b", whole), ("c", "32"), ("d", "[12][16][4]"), ("e", "[4][8][16][4]"), ("f", "32"), ("g", "[28][4]"), ("i", "[0]"), ("k", "[13]")] {
+        assert output.contains("{\"event\":\"result\",\"id\":\"$id\",\"text\":${quote(text)}}")
+    }
+}
+
+test "a text is cut into as many parts as its lines allow" {
+    for (lines, count, expected) in [(15u64, 16u64, 15u64), (31, 16, 16), (16, 16, 16), (1, 16, 1), (40, 1, 1), (7, 3, 3)] {
+        let text = "\n".repeat(lines)
+        let parts = cut(std.bytes.of_str(text), count)
+        assert parts.len() == expected
+        let end: u64 = 0
+        for (from, to) in parts {
+            assert from == end && to > from && to - from <= lines / count + 1
+            end = to
+        }
+        assert end == lines
+    }
+}
+
+test "an interrupt stops all parts of a split cell" {
+    let input = """
+        {"type":"context","id":"a","text":"1\\n2\\n3\\n4\\n"}
+        {"type":"execute","id":"b","code":"identity","args":[7],"save":"n"}
+        {"type":"execute","id":"c","code":"endless","split":4,"save":"n"}
+        {"type":"interrupt","id":"c"}
+        {"type":"execute","id":"d","code":"identity","args":["n"]}
+        """
+    let output = provide { std.sys.Clock.Test, Example, std.sys.Stdio.Capture, Paced } { talk(input)? }
+    assert events_of(output, "c") == ["error", "done"] && output.split("cell stopped").len() == 2
+    assert output.contains(r#"{"event":"result","id":"d","text":"7"}"#)
+}
+
+/// An engine that takes 2 ms to start a job and may start two at most.
+priv layer Heavy: Engine needs { Engine, Jobs, std.sys.Clock.TestControl } {
+    fn start(cell: Cell, context: [u8]) -> Job fails { Error } {
+        assert Jobs.open() < 2
+        std.sys.Clock.Test.advance(std.time.millis(2))
+        Engine.start(cell, context)?
+    }
+    ..
+}
+
+test "no part of a split cell starts after the time limit" {
+    let input = """
+        {"type":"context","id":"a","text":"1\\n2\\n3\\n4\\n"}
+        {"type":"execute","id":"b","code":"length","split":4,"timeout_ms":3}
+        {"type":"execute","id":"c","code":"length","split":2,"timeout_ms":4}
+        """
+    let output = provide { std.sys.Clock.Test, Example, Heavy, std.sys.Stdio.Capture } { talk(input)? }
+    assert output.contains(r#""id":"b","ename":"Timeout","evalue":"time limit reached""#) && events_of(output, "b") == ["error", "done"]
+    assert output.contains(r#"{"event":"result","id":"c","text":"8"}"#)
+}
+
+/// A clock that goes on by 5 ms with each look.
+priv layer Cutting: std.sys.Clock needs { std.sys.Clock, std.sys.Clock.TestControl } {
+    fn now() -> u64 {
+        std.sys.Clock.Test.advance(std.time.millis(5))
+        std.sys.Clock.now()
+    }
+    ..
+}
+
+/// An engine that starts nothing.
+priv layer Refusing: Engine needs { Engine } {
+    fn start(_cell: Cell, _context: [u8]) -> Job fails { Error } { fail invalid("started") }
+    ..
+}
+
+test "the time to cut the text counts before the first part starts" {
+    for (limit, expected) in [(4u64, "time limit reached"), (5, "started")] {
+        let request = "{\"type\":\"execute\",\"id\":\"a\",\"code\":\"length\",\"split\":4,\"timeout_ms\":$limit}\n"
+        let output = provide { std.sys.Clock.Test, Example, std.sys.Stdio.Capture, Cutting, Refusing } { talk(request)? }
+        assert output.contains("\"evalue\":\"$expected\"") && events_of(output, "a") == ["error", "done"]
+    }
+}
+
+test "a cell without split starts in any case" {
+    for field in ["", ",\"split\":1"] {
+        let request = "{\"type\":\"execute\",\"id\":\"a\",\"code\":\"length\",\"timeout_ms\":4$field}\n"
+        let output = provide { std.sys.Clock.Test, Example, std.sys.Stdio.Capture, Cutting } { talk(request)? }
+        assert output.contains(r#"{"event":"result","id":"a","text":"0"}"#) && events_of(output, "a") == ["result", "done"]
+    }
+}
+
+test "the parts of a split cell share the limit of the result" {
+    let line = "x".repeat(40_000)
+    let output = exchange("""
+        {"type":"context","id":"a","text":"$line\\n$line\\n"}
+        {"type":"execute","id":"b","code":"identity","args":[7],"save":"n"}
+        {"type":"execute","id":"c","code":"text","split":2}
+        {"type":"execute","id":"d","code":"identity","args":[18446744073709551615],"split":2,"save":"n"}
+        {"type":"execute","id":"e","code":"identity","args":["n"]}
+        {"type":"execute","id":"f","code":"text","split":2,"save":"all"}
+        """)?
+    for id in ["c", "d"] { assert events_of(output, id) == ["error", "done"] }
+    assert output.contains("text result exceeds 64 KiB") && output.contains("the sum of all parts exceeds u64")
+    assert output.contains(r#"{"event":"result","id":"e","text":"7"}"#)
+    assert output.contains(r#"{"event":"result","id":"f","text":"80002"}"#)
+}
+
+test "a split cell ends once, whatever happens to its parts" {
+    let output = exchange("""
+        {"type":"context","id":"a","text":"1\\n2\\n3\\n4\\n"}
+        {"type":"execute","id":"b","code":"failing","split":3}
+        {"type":"execute","id":"c","code":"second","split":2}
+        {"type":"execute","id":"d","code":"ask","args":[1],"split":2}
+        {"type":"execute","id":"e","code":"later","args":[1],"split":2}
+        {"type":"execute","id":"f","code":"identity","args":[18446744073709551615],"split":2}
+        {"type":"execute","id":"g","code":"endless","split":4,"timeout_ms":5}
+        {"type":"execute","id":"h","code":"identity","args":[1],"split":2,"chunk":4}
+        {"type":"execute","id":"i","code":"length","split":0}
+        {"type":"execute","id":"j","code":"length","split":17}
+        {"type":"execute","id":"k","code":"long","args":[1],"split":2}
+        {"type":"execute","id":"l","code":"identity","args":[21],"split":2}
+        {"type":"execute","id":"m","code":"endless","split":4}
+        """)?
+    for id in ["b", "c", "d", "e", "f", "g", "h", "i", "j", "k", "m"] { assert events_of(output, id) == ["error", "done"] }
+    assert !output.contains("host_request")
+    for message in ["cannot start", "a cell with split cannot ask the host", "the sum of all parts exceeds u64", "split or chunk, not both", "expected split from 1 to 16", "text result exceeds 64 KiB"] {
+        assert output.contains(message)
+    }
+    assert output.contains(r#"{"event":"result","id":"l","text":"42"}"#)
 }
 
 test "saved texts share 64 MiB and 256 names with the numbers" {

@@ -10,14 +10,18 @@ const SPAWN_RANGE: str = "expected name and question within limits"
 priv struct Running {
     id: str
     job: Job
+    /// The jobs for the later parts of a split text, in their order. All of them compute.
+    rest: std.VecDeque<Job>
     left: Option<u64>
     since: u64
     chunk: u64
     save: Option<str>
     questions: Questions
     text_limit: u64
-    /// The pieces of a long result that have arrived.
-    parts: std.bytes.Bytes
+    /// The result so far, from a part of the text or a piece of a long result.
+    text: std.bytes.Bytes
+    sum: u64 = 0
+    is_split: bool
     /// The answer that the cell waits for. Without one it computes.
     awaited: Option<Awaited> = .None
 }
@@ -80,7 +84,7 @@ priv fn fields(request: std.json.Cursor, allowed: Vec<str>) fails { Error, std.j
 }
 
 priv fn Kernel.start(mut k: Kernel, id: str, request: std.json.Cursor) needs { Engine, std.sys.Clock } fails { Error, std.json.Bad } {
-    fields(request, ["type", "id", "code", "args", "save", "fuel", "chunk", "timeout_ms", "parallel", "from"])?
+    fields(request, ["type", "id", "code", "args", "save", "fuel", "chunk", "timeout_ms", "parallel", "from", "split"])?
     let args: Vec<u64> = []
     if request.get_field("args")? is .Some(items) {
         let cursor = items
@@ -103,6 +107,8 @@ priv fn Kernel.start(mut k: Kernel, id: str, request: std.json.Cursor) needs { E
         cell.is_saved = true
         cell.text_limit = k.session.room_for(name)
     }
+    let split = request.u64_or("split", 1)?
+    if split == 0 || split > MAX_SPLIT { fail invalid("expected split from 1 to 16") }
     let text = k.session.text(source(request)?)?
     admit(k.session, cell, text, save)?
     let left = if request.get_field("timeout_ms")? is .Some(limit) {
@@ -112,9 +118,31 @@ priv fn Kernel.start(mut k: Kernel, id: str, request: std.json.Cursor) needs { E
     } else { Option<u64>.None }
     let parallel = request.u64_or("parallel", 1)?
     if parallel == 0 || parallel > MAX_PARALLEL { fail invalid("expected parallel from 1 to 64") }
+    if split > 1 && cell.chunk > 0 { fail invalid("a cell takes split or chunk, not both") }
     let since = std.sys.Clock.now()
-    let job = Engine.start(cell, text)?
-    k.cell = .Some(Running { id: id.clone(), job, left, since, chunk: cell.chunk, save, questions: new_questions(parallel), text_limit: cell.text_limit, parts: std.bytes.Bytes.new() })
+    let parts = cut(text, split)
+    cell.parts = parts.len()
+    let rest = std.VecDeque.new<Job>()
+    start_all(cell, text, parts, since, if split > 1 { left } else { .None }, mut rest) catch {
+        Error { kind, message } => {
+            stop_all(mut rest)
+            fail Error { kind, message }
+        }
+    }
+    let .Some(job) = rest.pop_front() else { return }
+    k.cell = .Some(Running { id: id.clone(), job, rest, left, since, chunk: cell.chunk, save, questions: new_questions(parallel), text_limit: cell.text_limit, text: std.bytes.Bytes.new(), is_split: split > 1 })
+}
+
+/// Start the cell once for each part as long as there is time left.
+priv fn start_all(cell: Cell, text: [u8], parts: Vec<(u64, u64)>, since: u64, left: Option<u64>, mut jobs: std.VecDeque<Job>) needs { Engine, std.sys.Clock } fails { Error } {
+    for (start, end) in parts {
+        if left is .Some(limit) && std.sys.Clock.now() - since > limit { fail Error { kind: "Timeout", message: "time limit reached" } }
+        jobs.push_back(Engine.start(cell, text[start..end])?)
+    }
+}
+
+priv fn stop_all(mut jobs: std.VecDeque<Job>) needs { Engine } {
+    while jobs.pop_front() is .Some(job) { Engine.stop(job) }
 }
 
 /// The saved text that a request reads instead of the context.
@@ -172,14 +200,36 @@ priv fn Kernel.orphan(mut k: Kernel) -> str needs { Engine } {
 priv fn Kernel.is_computing(k: Kernel) -> bool { k.cell is .Some(cell) && cell.awaited.is_none() }
 
 /// Stop a cell that did not return.
-priv fn ended(cell: Running, kind: str, message: str) -> str needs { Engine } {
+priv fn ended(move cell: Running, kind: str, message: str) -> str needs { Engine } {
     Engine.stop(cell.job)
+    stop_all(mut cell.rest)
     error_event(.Some(cell.id.clone()), kind, message)
+}
+
+/// Add a text to the result behind what is there.
+priv fn Running.add_text(mut cell: Running, text: [u8]) fails { Error } {
+    if text.len() > cell.text_limit - cell.text.len() {
+        fail invalid(if cell.save.is_some() { SAVED_RANGE } else { "text result exceeds 64 KiB" })
+    }
+    cell.text.push_bytes(text)
+}
+
+/// Add what `main` returned for one part.
+priv fn Running.add(mut cell: Running, output: Output) fails { Error } {
+    match output {
+        .Number(value) => {
+            if value > std.u64.MAX - cell.sum { fail invalid("the sum of all parts exceeds u64") }
+            cell.sum += value
+        }
+        .Text(text) => cell.add_text(text)?
+    }
 }
 
 /// Take the report of a cell that has returned, failed or has something for the host.
 priv fn Kernel.advance(mut k: Kernel, move cell: Running) -> str needs { Engine, std.sys.Clock } {
     let step = Engine.next(cell.job) catch { Error { kind, message } => return ended(cell, kind, message) }
+    let asks = step is .Asked { .. } || step is .Posted { .. } || step is .Awaits { .. }
+    if asks && cell.is_split { return ended(cell, "RequestError", "a cell with split cannot ask the host") }
     match step {
         .Asked { question, text, takes_refusal } => {
             add_question(mut cell.questions, DIRECT, move question, move text) catch { Error { kind, message } => return ended(cell, kind, message) }
@@ -198,17 +248,21 @@ priv fn Kernel.advance(mut k: Kernel, move cell: Running) -> str needs { Engine,
             k.proceed(move cell)
         }
         .Part(piece) => {
-            if piece.len() > cell.text_limit - cell.parts.len() { return ended(cell, "RequestError", "text result exceeds its limit") }
-            cell.parts.push_bytes(piece)
+            cell.add_text(piece) catch { Error { kind, message } => return ended(cell, kind, message) }
             k.cell = .Some(move cell)
             ""
         }
         .Returned(last) => {
-            let output = if last is .Text(piece) && !cell.parts.is_empty() {
-                let whole = std.mem.replace(mut cell.parts, std.bytes.Bytes.new())
-                whole.push_bytes(piece)
-                Output.Text(std.bytes.Bytes.into_vec(move whole))
-            } else { move last }
+            cell.add(last) catch { Error { kind, message } => return ended(cell, kind, message) }
+            if cell.rest.pop_front() is .Some(job) {
+                Engine.stop(cell.job)
+                cell.job = job
+                k.cell = .Some(move cell)
+                return ""
+            }
+            let output = if last is .Text(_) {
+                Output.Text(std.bytes.Bytes.into_vec(std.mem.replace(mut cell.text, std.bytes.Bytes.new())))
+            } else { Output.Number(cell.sum) }
             let text = finish(mut k.session, move output, cell.chunk, cell.save) catch {
                 Error { kind, message } => return ended(cell, kind, message)
             }
@@ -356,7 +410,10 @@ priv fn Kernel.reply(mut k: Kernel, token: str, request: std.json.Cursor) -> str
 priv fn Kernel.cancel(mut k: Kernel, id: str) -> str needs { Engine } {
     let current = if k.cell is .Some(cell) { cell.id.clone() } else if k.pending is .Some(pending) { pending.id.clone() } else { return "" }
     if !id.is_empty() && id != current { return "" }
-    if std.mem.replace(mut k.cell, .None) is .Some(cell) { Engine.stop(cell.job) }
+    if std.mem.replace(mut k.cell, .None) is .Some(cell) {
+        Engine.stop(cell.job)
+        stop_all(mut cell.rest)
+    }
     k.pending = .None
     error_event(.Some(move current), "Interrupted", "host wait cancelled")
 }
